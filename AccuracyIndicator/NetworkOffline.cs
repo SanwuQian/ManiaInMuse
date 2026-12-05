@@ -15,10 +15,8 @@ namespace AccuracyIndicator;
 // 由 Player.cfg 的 ForceOffline 控制（默认 true = 开 Mod 即离线）。
 internal static class NetworkOffline
 {
-    private const string Tag = "[ManiaInMuse] [offline]";
-
-    private static int _blocked;
     private static int _callbackErrors;
+    private static bool _loggedMode;
 
     internal static bool Enabled => Main.ActiveConfig == null || Main.ActiveConfig.ForceOffline;
 
@@ -26,16 +24,20 @@ internal static class NetworkOffline
     [HarmonyPatch(typeof(WebUtils), "SendToUrl", new[] { typeof(WebUtils.PeroWebRequest) })]
     internal static class BlockSendRequest
     {
-        private static void Prepare() =>
-            MelonLogger.Msg($"{Tag} patch active: WebUtils.SendToUrl(PeroWebRequest), offline={(Enabled ? "ON" : "OFF")}");
+        private static void Prepare()
+        {
+            if (_loggedMode)
+                return;
+
+            _loggedMode = true;
+            MelonLogger.Msg($"[ManiaInMuse] Offline mode: {(Enabled ? "ON (all network blocked)" : "OFF")}");
+        }
 
         private static bool Prefix(WebUtils.PeroWebRequest __0)
         {
             if (!Enabled)
                 return true;
 
-            string url = "?";
-            string method = "?";
             Il2CppSystem.Action onStart = null;
             Il2CppSystem.Action<long, string> onFail = null;
             Il2CppSystem.Action onComplete = null;
@@ -44,8 +46,6 @@ internal static class NetworkOffline
             {
                 if (__0 != null)
                 {
-                    url = __0.url ?? "?";
-                    method = __0.method ?? "?";
                     onStart = __0.startCallback;
                     onFail = __0.faillCallback;
                     onComplete = __0.completeCallback;
@@ -56,15 +56,13 @@ internal static class NetworkOffline
                 // 忽略读取异常
             }
 
-            _blocked++;
-            MelonLogger.Msg($"{Tag} blocked #{_blocked}: {method} {url}");
-
             StartFailure(onStart, onFail, onComplete);
             return false;
         }
     }
 
     // ---------- 2. 字符串重载：SendToUrl(string, string, ...) ----------
+    // 万一它没有走上面那个重载，这里同样拦掉，避免漏网。
     [HarmonyPatch]
     internal static class BlockSendUrlByString
     {
@@ -72,10 +70,7 @@ internal static class NetworkOffline
         {
             var type = AccessTools.TypeByName("Il2CppPeroTools2.Commons.WebUtils");
             if (type == null)
-            {
-                MelonLogger.Warning($"{Tag} type not found: Il2CppPeroTools2.Commons.WebUtils");
                 yield break;
-            }
 
             const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
             foreach (var method in type.GetMethods(Flags))
@@ -93,12 +88,6 @@ internal static class NetworkOffline
         {
             if (!Enabled)
                 return true;
-
-            string url = __args.Length > 0 ? (__args[0]?.ToString() ?? "null") : "?";
-            string method = __args.Length > 1 ? (__args[1]?.ToString() ?? "null") : "?";
-
-            _blocked++;
-            MelonLogger.Msg($"{Tag} blocked #{_blocked}: {method} {url}");
 
             Il2CppSystem.Action onStart = Arg<Il2CppSystem.Action>(__args, 5);
             Il2CppSystem.Action<long, string> onFail = Arg<Il2CppSystem.Action<long, string>>(__args, 4);
@@ -178,7 +167,7 @@ internal static class NetworkOffline
     private static void ReportCallbackError(string stage, Exception ex)
     {
         _callbackErrors++;
-        if (_callbackErrors <= 20)
-            MelonLogger.Warning($"{Tag} callback error ({stage}): {ex.GetType().Name}: {ex.Message}");
+        if (_callbackErrors <= 5)
+            MelonLogger.Warning($"[ManiaInMuse] Offline callback error ({stage}): {ex.GetType().Name}: {ex.Message}");
     }
 }

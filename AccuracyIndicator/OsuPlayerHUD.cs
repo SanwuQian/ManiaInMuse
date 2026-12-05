@@ -84,7 +84,6 @@ public class OsuPlayerHUD : MonoBehaviour
         _objects.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         _lastObjectEndSec = LatestObjectEndSec();
         HideAll();
-        MelonLogger.Msg($"[ManiaInMuse] osu player refreshed {_objects.Count} objects");
     }
 
     private void LoadLatestOsu()

@@ -19,6 +19,9 @@ internal static class RuntimeOsuMapBuilder
     private const float BlockWindowSec = 0.12f;
     private const float MultiEndPaddingSec = 0.08f;
 
+    // 本次构建中未能建立左右对拍的 multi 数量，只在结束时汇总成一行日志。
+    private static int _multiPatternFallbacks;
+
     // 阶段1的空地键描述：只含姿态（空/地）与时间，不含具体轨道。轨道在阶段2分配。
     private readonly struct KeyDesc
     {
@@ -42,25 +45,19 @@ internal static class RuntimeOsuMapBuilder
 
     internal static IReadOnlyList<OsuPlayObject> Build(IReadOnlyList<NoteInfo> notes, float bpm, PlayerConfig config)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        MelonLogger.Msg($"[ManiaInMuse] [perf] Build start: {notes.Count} notes");
         var multiNotes = notes.Where(n => n.Type == 8).ToList();
 
         // 阶段1：构建空地键集合（只定姿态与时间，不分配轨道）
         var keys = BuildKeyCollection(notes, bpm, config);
-        MelonLogger.Msg($"[ManiaInMuse] [perf] BuildKeyCollection: {sw.ElapsedMilliseconds}ms, {keys.Count} keys");
 
         // 阶段2：根据集合分配轨道
-        var result = AssignLanes(keys, multiNotes, bpm, config);
-        MelonLogger.Msg($"[ManiaInMuse] [perf] Build total: {sw.ElapsedMilliseconds}ms");
-        return result;
+        return AssignLanes(keys, multiNotes, bpm, config);
     }
 
     // ===== 阶段1：构建空地键集合（只定姿态，不分轨道） =====
 
     private static List<KeyDesc> BuildKeyCollection(IReadOnlyList<NoteInfo> notes, float bpm, PlayerConfig config)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
         var keys = new List<KeyDesc>();
         var multiNotes = notes.Where(n => n.Type == 8).ToList();
 
@@ -88,15 +85,11 @@ internal static class RuntimeOsuMapBuilder
                     break;
             }
         }
-        MelonLogger.Msg($"[ManiaInMuse] [perf]   pass1 (monster/hold/boss/multi): {sw.ElapsedMilliseconds}ms, {keys.Count} keys");
 
         // 齿轮落地修复：提前落地 + 重新起跳
-        sw.Restart();
         PlanGearLandings(keys, notes, multiNotes);
-        MelonLogger.Msg($"[ManiaInMuse] [perf]   PlanGearLandings: {sw.ElapsedMilliseconds}ms, {keys.Count} keys");
 
         // 障碍/音符：按姿态模拟补键
-        sw.Restart();
         foreach (var note in notes.Where(n => n.Type is 2 or 7).OrderBy(n => n.TimeSec))
         {
             if (IsInsideMulti(note, multiNotes))
@@ -107,7 +100,6 @@ internal static class RuntimeOsuMapBuilder
             else
                 EnsureBlockDodged(keys, note);
         }
-        MelonLogger.Msg($"[ManiaInMuse] [perf]   pass2 (block/music): {sw.ElapsedMilliseconds}ms, {keys.Count} keys");
 
         keys.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         return keys;
@@ -227,7 +219,7 @@ internal static class RuntimeOsuMapBuilder
         var pattern = scheduler.ChooseMultiPattern(note.TimeSec, endSec, hitCount, available);
         if (!pattern.IsUsable)
         {
-            MelonLogger.Warning($"[ManiaInMuse] Multi at {note.TimeSec:F3}s could not build a stable left/right pattern; falling back to free lanes");
+            _multiPatternFallbacks++;
             AddFallbackMulti(note, scheduler, bpm, hitCount, endSec, available);
             return;
         }
@@ -251,7 +243,7 @@ internal static class RuntimeOsuMapBuilder
             int[] lanes = pattern.LanesForSlot(slot, remaining);
             if (!scheduler.AreLanesFreeAt(lanes, time))
             {
-                MelonLogger.Warning($"[ManiaInMuse] Multi at {note.TimeSec:F3}s pattern lane occupied at {time:F3}s; falling back to free lanes");
+                _multiPatternFallbacks++;
                 AddFallbackMulti(note, scheduler, bpm, remaining, endSec, Math.Max(0, latestTime - time), time, slot);
                 return;
             }
@@ -447,7 +439,6 @@ internal static class RuntimeOsuMapBuilder
     {
         var objects = new List<OsuPlayObject>();
         var scheduler = new RuntimeLaneScheduler(objects, config);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
 
         // 非 multi 键：逐个分配轨道（multi 姿态标记在这里跳过）
         foreach (var key in keys)
@@ -460,18 +451,20 @@ internal static class RuntimeOsuMapBuilder
         }
 
         // multi 键：批量分配（左右对拍，受 Split 控制）
+        _multiPatternFallbacks = 0;
         foreach (var multi in multiNotes.OrderBy(n => n.TimeSec))
         {
             AddMultiBatch(multi, scheduler, bpm);
         }
-        MelonLogger.Msg($"[ManiaInMuse] [perf] ChooseLane loop: {sw.ElapsedMilliseconds}ms ({objects.Count} objects)");
+
+        if (_multiPatternFallbacks > 0)
+        {
+            MelonLogger.Warning($"[ManiaInMuse] Multi: {_multiPatternFallbacks}/{multiNotes.Count} 未能建立左右对拍，已回落自由轨道");
+            _multiPatternFallbacks = 0;
+        }
 
         if (config.EnableLocalSwapOptimizer)
-        {
-            sw.Restart();
             LocalSwapOptimizer.Optimize(objects, config);
-            MelonLogger.Msg($"[ManiaInMuse] [perf] LocalSwapOptimizer: {sw.ElapsedMilliseconds}ms");
-        }
 
         objects.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         RemoveExactDuplicates(objects);
@@ -503,15 +496,11 @@ internal static class RuntimeOsuMapBuilder
             if (objects.Count == 0 || config.KeyCount < 2)
                 return;
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-
             int optimizedRuns = 0;
             var chords = BuildChords(objects, config.OptimizerChordWindowSec);
-            MelonLogger.Msg($"[ManiaInMuse] [perf]     BuildChords: {sw.ElapsedMilliseconds}ms, {chords.Count} chords");
 
             if (chords.Count >= config.OptimizerMinConsecutiveChords)
             {
-                sw.Restart();
                 for (int i = 0; i < chords.Count;)
                 {
                     if (!chords[i].IsTrigger(config))
@@ -539,17 +528,10 @@ internal static class RuntimeOsuMapBuilder
 
                     i = end + 1;
                 }
-                MelonLogger.Msg($"[ManiaInMuse] [perf]     TryOptimizeRun: {sw.ElapsedMilliseconds}ms, {optimizedRuns} run(s)");
             }
 
-            sw.Restart();
-            int repairedSegments = config.EnableShortGapRepair ? RepairShortGaps(objects, config) : 0;
-            MelonLogger.Msg($"[ManiaInMuse] [perf]     RepairShortGaps: {sw.ElapsedMilliseconds}ms, {repairedSegments} segment(s)");
-
-            if (optimizedRuns > 0)
-                MelonLogger.Msg($"[ManiaInMuse] Local swap optimized {optimizedRuns} dense chord run(s)");
-            if (repairedSegments > 0)
-                MelonLogger.Msg($"[ManiaInMuse] Short gap repaired {repairedSegments} segment(s)");
+            if (config.EnableShortGapRepair)
+                RepairShortGaps(objects, config);
         }
 
         private static List<Chord> BuildChords(List<OsuPlayObject> objects, float windowSec)
@@ -888,24 +870,18 @@ internal static class RuntimeOsuMapBuilder
 
         private static int RepairShortGaps(List<OsuPlayObject> objects, PlayerConfig config)
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
             var windows = FindShortGapWindows(objects, config);
-            MelonLogger.Msg($"[ManiaInMuse] [perf]       FindShortGapWindows: {sw.ElapsedMilliseconds}ms, {windows.Count} windows");
             if (windows.Count == 0)
                 return 0;
 
-            sw.Restart();
             var segments = BuildRepairSegments(objects, windows, config);
-            MelonLogger.Msg($"[ManiaInMuse] [perf]       BuildRepairSegments: {sw.ElapsedMilliseconds}ms, {segments.Count} segments");
 
-            sw.Restart();
             int repaired = 0;
             foreach (var segment in segments)
             {
                 if (TryRepairShortGapSegment(objects, segment, config))
                     repaired++;
             }
-            MelonLogger.Msg($"[ManiaInMuse] [perf]       TryRepairShortGapSegment: {sw.ElapsedMilliseconds}ms, {repaired} repaired");
 
             return repaired;
         }
@@ -1571,7 +1547,10 @@ internal static class RuntimeOsuMapBuilder
             }
 
             if (!foundFreeLane)
-                MelonLogger.Warning($"[ManiaInMuse] No free {posture} lane at {startSec:F3}s; using lane {bestLane}");
+            {
+                // 没有空闲轨道时沿用默认轨道（静默处理，不再刷日志）
+                bestLane = lanes[0];
+            }
 
             return bestLane;
         }
@@ -1798,7 +1777,6 @@ internal static class RuntimeOsuWriter
         }
 
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-        MelonLogger.Msg($"[ManiaInMuse] Runtime osu exported: {path} ({objects.Count} objects)");
     }
 
     private static int ToMs(float seconds)
