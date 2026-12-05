@@ -29,6 +29,7 @@ internal class Main : MelonMod
     internal static int CntUnknown;
     internal static float CurrentBpm;
     internal static float CurrentRuntimeBpm;
+    internal static PlayerConfig ActiveConfig;
 
     public override void OnInitializeMelon()
     {
@@ -37,15 +38,19 @@ internal class Main : MelonMod
 
     internal static PlayerConfig LoadPlayerConfig()
     {
+        PlayerConfig config;
         try
         {
-            return PlayerConfig.LoadOrCreate();
+            config = PlayerConfig.LoadOrCreate();
         }
         catch (Exception ex)
         {
             MelonLogger.Warning($"[ManiaInMuse] Failed to load player config; using defaults: {ex.Message}");
-            return new PlayerConfig();
+            config = new PlayerConfig();
         }
+
+        ActiveConfig = config;
+        return config;
     }
 
     [HarmonyPatch(typeof(StageBattleComponent), nameof(StageBattleComponent.GameStart))]

@@ -24,6 +24,7 @@ internal sealed class PlayerConfig
     internal Color32 HoldColor { get; private set; } = new(110, 110, 110, 255);
     internal bool AutoCleanCache { get; private set; } = true;
     internal int CacheMaxMapFiles { get; private set; } = 20;
+    internal bool ForceOffline { get; private set; } = true;
     internal bool EnableLocalSwapOptimizer { get; private set; } = true;
     internal int OptimizerChordWindowMs { get; private set; } = 12;
     internal int OptimizerMinTriggerChordCount { get; private set; } = 2;
@@ -213,6 +214,12 @@ internal sealed class PlayerConfig
                 case "cleancache":
                 case "enablecachecleanup":
                     AutoCleanCache = boolean;
+                    return;
+                case "forceoffline":
+                case "offline":
+                case "offlinemode":
+                case "nonetwork":
+                    ForceOffline = boolean;
                     return;
                 case "enablelocalswap":
                 case "enablelocalswapoptimizer":

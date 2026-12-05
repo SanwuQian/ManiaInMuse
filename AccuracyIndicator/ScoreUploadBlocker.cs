@@ -64,7 +64,6 @@ internal static class ScoreUploadBlocker
         {
             string[] typeNames =
             {
-                "Il2CppPeroTools2.Account.AccountSystem",
                 "Il2CppPeroTools2.Account.Internal.AccountManager"
             };
 

@@ -5,10 +5,10 @@
         <RootNamespace>AccuracyIndicator</RootNamespace>
         <AssemblyName>ManiaInMuse</AssemblyName>
         <TargetFramework>net6.0</TargetFramework>
-        <Version>2.1.2</Version>
-        <AssemblyVersion>2.1.2.0</AssemblyVersion>
-        <FileVersion>2.1.2.0</FileVersion>
-        <InformationalVersion>2.1.2</InformationalVersion>
+        <Version>2.1.3</Version>
+        <AssemblyVersion>2.1.3.0</AssemblyVersion>
+        <FileVersion>2.1.3.0</FileVersion>
+        <InformationalVersion>2.1.3</InformationalVersion>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
         <LangVersion>latest</LangVersion>
         <ImplicitUsings>enable</ImplicitUsings>
@@ -25,6 +25,7 @@
         <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\Assembly-CSharp-firstpass.dll</HintPath><Private>False</Private></Reference>
         <Reference Include="Il2CppInterop.Runtime"><HintPath>$(MuseDashPath)\MelonLoader\net6\Il2CppInterop.Runtime.dll</HintPath><Private>False</Private></Reference>
         <Reference Include="Il2Cppmscorlib"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\Il2Cppmscorlib.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="Il2CppPeroTools2"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\Il2CppPeroTools2.dll</HintPath><Private>False</Private></Reference>
         <Reference Include="MelonLoader"><HintPath>$(MuseDashPath)\MelonLoader\net6\MelonLoader.dll</HintPath><Private>False</Private></Reference>
         <Reference Include="UnityEngine.CoreModule"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
         <Reference Include="UnityEngine.UI"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\UnityEngine.UI.dll</HintPath><Private>False</Private></Reference>
@@ -37,6 +38,6 @@
             <Output TaskParameter="Assemblies" ItemName="MelonLoaderAssemblyIdentity" />
         </GetAssemblyIdentity>
         <Error Condition="'%(MelonLoaderAssemblyIdentity.Version)' != '$(RequiredMelonLoaderVersion)'"
-               Text="ManiaInMuse 2.1.2 must be built against MelonLoader $(RequiredMelonLoaderVersion), but found %(MelonLoaderAssemblyIdentity.Version)." />
+               Text="ManiaInMuse 2.1.3 must be built against MelonLoader $(RequiredMelonLoaderVersion), but found %(MelonLoaderAssemblyIdentity.Version)." />
     </Target>
 </Project>
