@@ -120,6 +120,18 @@ public class ProbeMain : MelonMod
                         $"Lperf={D(nd.left_perfect_range)} Lgreat={D(nd.left_great_range)} Rperf={D(nd.right_perfect_range)} Rgreat={D(nd.right_great_range)} " +
                         $"leftRange={D(nd.leftRange)} rightRange={D(nd.rightRange)}");
                 }
+
+                // 全部齿轮时刻（G=地面齿轮, A=空中齿轮），便于和 JUMP/HURT 时间对照
+                var gears = new List<string>();
+                foreach (var md in arr)
+                {
+                    if (md == null || md.noteData == null) continue;
+                    if ((int)md.noteData.type != 2) continue;
+                    float tick = -1f;
+                    try { tick = Decimal.ToSingle(md.tick); } catch { }
+                    gears.Add($"{tick:0.000}{(md.isAir ? "A" : "G")}");
+                }
+                ProbeLog.Write("GEARS " + string.Join(" ", gears));
             }
             catch (Exception ex)
             {
