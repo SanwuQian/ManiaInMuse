@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>Library</OutputType>
+        <RootNamespace>ManiaInMuseProbe</RootNamespace>
+        <AssemblyName>ManiaInMuseProbe</AssemblyName>
+        <TargetFramework>net6.0</TargetFramework>
+        <Version>1.0.0</Version>
+        <LangVersion>latest</LangVersion>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>disable</Nullable>
+        <MuseDashPath Condition="'$(MuseDashPath)' == ''">D:\APP Profile\steam\steamapps\common\Muse Dash</MuseDashPath>
+        <RequiredMelonLoaderVersion>0.7.3.0</RequiredMelonLoaderVersion>
+        <OutputPath>..\debug_probe</OutputPath>
+        <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Reference Include="0Harmony"><HintPath>$(MuseDashPath)\MelonLoader\net6\0Harmony.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="Assembly-CSharp"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\Assembly-CSharp-firstpass.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="Il2CppInterop.Runtime"><HintPath>$(MuseDashPath)\MelonLoader\net6\Il2CppInterop.Runtime.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="Il2Cppmscorlib"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\Il2Cppmscorlib.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="MelonLoader"><HintPath>$(MuseDashPath)\MelonLoader\net6\MelonLoader.dll</HintPath><Private>False</Private></Reference>
+        <Reference Include="UnityEngine.CoreModule"><HintPath>$(MuseDashPath)\MelonLoader\Il2CppAssemblies\UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
+    </ItemGroup>
+</Project>
