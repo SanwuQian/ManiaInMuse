@@ -12,10 +12,9 @@ internal static class RuntimeOsuMapBuilder
     private const float AirHoldSec = 0.400f;
     // 滞空动画总时长：期间不能二段跳，必须落地后才能重新起跳。
     private const float AirborneAnimSec = 0.500f;
-    // 齿轮落地边界：危险窗口 [0.400, 0.600]（有效滞空结束到落地 + 余量）。
-    private const float GearRiskLowSec = 0.400f;
-    private const float GearRiskHighSec = 0.600f;
+    // 收集音符的判定半窗：窗口内只要有一小段姿态正确即算收集到。
     private const float MusicWindowSec = 0.05f;
+    // 齿轮的判定半窗：整个窗口必须全程处于安全姿态。
     private const float BlockWindowSec = 0.12f;
     private const float MultiEndPaddingSec = 0.08f;
 
@@ -86,81 +85,356 @@ internal static class RuntimeOsuMapBuilder
             }
         }
 
-        // 齿轮落地修复：提前落地 + 重新起跳
-        PlanGearLandings(keys, notes, multiNotes);
-
-        // 障碍/音符：按姿态模拟补键
-        foreach (var note in notes.Where(n => n.Type is 2 or 7).OrderBy(n => n.TimeSec))
-        {
-            if (IsInsideMulti(note, multiNotes))
-                continue;
-
-            if (note.Type == 7)
-                EnsureMusicCollected(keys, note);
-            else
-                EnsureBlockDodged(keys, note);
-        }
+        // 收集音符（type 7）与齿轮（type 2）：统一成姿态需求，单遍求解并补键
+        ResolvePostureRequirements(keys, notes, multiNotes);
 
         keys.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         return keys;
     }
 
-    // 姿态模拟：只追踪姿态序列（空/地），不看具体轨道。
-    private static LanePosture PostureAt(List<KeyDesc> keys, float timeSec)
+    // ===== 姿态需求：收集音符 + 齿轮（统一阶段） =====
+    // 两者都是"某时刻要求处于某个姿态"，只是需求姿态互为对面：
+    //   收集音符 → 需要自身姿态；齿轮 → 需要对面姿态。
+    // 判定条件不同：
+    //   收集音符：判定窗口内只要有一小段姿态正确即可收集；
+    //   齿轮：判定窗口必须全程处于安全姿态（整个区间都要覆盖）。
+    // 求解方式：按时间顺序逐个需求检查，已满足就不补键；不满足才补一次切换
+    //（起跳 / 落地）；无论如何都满足不了就跳过该需求，继续处理后面的。
+
+    private enum PostureNeedKind
     {
-        int lastTimeCompare = int.MinValue;
-        float lastTime = float.MinValue;
-        bool airAtLastTime = false;
-        bool groundAtLastTime = false;
+        Collect,
+        Gear
+    }
 
-        foreach (var key in keys)
+    private readonly struct PostureRequirement
+    {
+        internal readonly float Time;
+        internal readonly float Window;
+        internal readonly LanePosture Need;
+        internal readonly PostureNeedKind Kind;
+
+        internal PostureRequirement(float time, float window, LanePosture need, PostureNeedKind kind)
         {
-            if (key.IsHold && key.StartSec <= timeSec && key.EndSec >= timeSec)
-                return key.Posture;
-
-            if (key.StartSec > timeSec)
-                continue;
-
-            int timeCompare = (int)Math.Round(key.StartSec * 1000f);
-            if (timeCompare > lastTimeCompare)
-            {
-                lastTimeCompare = timeCompare;
-                lastTime = key.StartSec;
-                airAtLastTime = false;
-                groundAtLastTime = false;
-            }
-
-            if (timeCompare == lastTimeCompare)
-            {
-                if (key.Posture == LanePosture.Air)
-                    airAtLastTime = true;
-                else
-                    groundAtLastTime = true;
-            }
+            Time = time;
+            Window = window;
+            Need = need;
+            Kind = kind;
         }
 
-        if (lastTimeCompare == int.MinValue)
-            return LanePosture.Ground;
-        if (groundAtLastTime)
-            return LanePosture.Ground;
-        if (airAtLastTime && timeSec <= lastTime + AirHoldSec)
-            return LanePosture.Air;
+        internal bool IsGear => Kind == PostureNeedKind.Gear;
+        internal float Left => Time - Window;
+        internal float Right => Time + Window;
+    }
 
+    private readonly struct PostureSpan
+    {
+        internal readonly float Start;
+        internal readonly float End;
+        internal readonly LanePosture Posture;
+
+        internal PostureSpan(float start, float end, LanePosture posture)
+        {
+            Start = start;
+            End = end;
+            Posture = posture;
+        }
+    }
+
+    private static LanePosture PostureOfState(bool grounded, float airborneUntil, float holdUntil, LanePosture holdPosture, float timeSec)
+    {
+        if (timeSec < holdUntil)
+            return holdPosture;
+        if (!grounded && timeSec < airborneUntil)
+            return LanePosture.Air;
         return LanePosture.Ground;
     }
 
-    private static bool IsPostureSatisfied(List<KeyDesc> keys, float timeSec, LanePosture target, float windowSec)
+    // 根据当前键集合模拟一条姿态时间线：
+    // 有效滞空 0.4s（之后算地面）、起跳动画 0.5s 内不能再起跳、落地立即结束滞空、
+    // 长按期间锁定姿态、同毫秒地面优先（天地双押 = 落地）。
+    private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
     {
-        return PostureAt(keys, timeSec - windowSec) == target
-            || PostureAt(keys, timeSec) == target
-            || PostureAt(keys, timeSec + windowSec) == target;
+        var sorted = keys
+            .OrderBy(k => k.StartSec)
+            .ThenBy(k => k.Posture == LanePosture.Ground ? 0 : 1)
+            .ToList();
+
+        var spans = new List<PostureSpan>();
+        if (sorted.Count == 0)
+        {
+            spans.Add(new PostureSpan(0f, float.PositiveInfinity, LanePosture.Ground));
+            return spans;
+        }
+
+        bool grounded = true;
+        float airUntil = float.NegativeInfinity;
+        float animUntil = float.NegativeInfinity;
+        float holdUntil = float.NegativeInfinity;
+        LanePosture holdPosture = LanePosture.Ground;
+
+        float cursor = 0f;
+        int i = 0;
+
+        while (true)
+        {
+            float nextKey = i < sorted.Count ? sorted[i].StartSec : float.PositiveInfinity;
+            float nextAirEnd = !grounded && airUntil > cursor ? airUntil : float.PositiveInfinity;
+            float nextHoldEnd = holdUntil > cursor ? holdUntil : float.PositiveInfinity;
+            float next = Math.Min(nextKey, Math.Min(nextAirEnd, nextHoldEnd));
+
+            if (float.IsPositiveInfinity(next))
+                break;
+
+            if (next > cursor)
+            {
+                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+                cursor = next;
+            }
+
+            if (nextKey <= cursor + 0.0005f)
+            {
+                int groupMs = (int)Math.Round(sorted[i].StartSec * 1000f);
+                bool hasGround = false;
+                bool hasAir = false;
+                bool hasHold = false;
+                float groupHoldEnd = float.NegativeInfinity;
+                LanePosture groupHoldPosture = LanePosture.Ground;
+
+                int j = i;
+                while (j < sorted.Count && (int)Math.Round(sorted[j].StartSec * 1000f) == groupMs)
+                {
+                    var key = sorted[j];
+                    if (key.IsHold)
+                    {
+                        hasHold = true;
+                        if (key.EndSec > groupHoldEnd)
+                        {
+                            groupHoldEnd = key.EndSec;
+                            groupHoldPosture = key.Posture;
+                        }
+                    }
+                    else if (key.Posture == LanePosture.Ground)
+                    {
+                        hasGround = true;
+                    }
+                    else
+                    {
+                        hasAir = true;
+                    }
+
+                    j++;
+                }
+
+                i = j;
+
+                if (hasHold)
+                {
+                    holdUntil = Math.Max(holdUntil, groupHoldEnd);
+                    holdPosture = groupHoldPosture;
+                }
+
+                if (hasGround)
+                {
+                    grounded = true;
+                }
+                else if (hasAir && (grounded || cursor >= animUntil))
+                {
+                    airUntil = cursor + AirHoldSec;
+                    animUntil = cursor + AirborneAnimSec;
+                    grounded = false;
+                }
+            }
+        }
+
+        spans.Add(new PostureSpan(cursor, float.PositiveInfinity, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+        return spans;
     }
 
-    private static bool IsPostureUnsafe(List<KeyDesc> keys, float timeSec, LanePosture unsafePosture, float windowSec)
+    private static bool IsRequirementSatisfied(IReadOnlyList<PostureSpan> spans, PostureRequirement req)
     {
-        return PostureAt(keys, timeSec - windowSec) == unsafePosture
-            || PostureAt(keys, timeSec) == unsafePosture
-            || PostureAt(keys, timeSec + windowSec) == unsafePosture;
+        float left = req.Left;
+        float right = req.Right;
+
+        if (req.IsGear)
+        {
+            // 齿轮：整个判定窗口必须全程处于安全姿态
+            foreach (var span in spans)
+            {
+                if (span.End <= left)
+                    continue;
+                if (span.Start >= right)
+                    break;
+                if (span.Posture != req.Need)
+                    return false;
+            }
+
+            return true;
+        }
+
+        // 收集音符：判定窗口内只要有一小段姿态正确就算收集到
+        foreach (var span in spans)
+        {
+            if (span.End <= left)
+                continue;
+            if (span.Start >= right)
+                break;
+            if (span.Posture == req.Need)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<List<KeyDesc>> BuildRequirementPlans(PostureRequirement req)
+    {
+        const float GapSec = 0.001f;
+        float left = req.Left;
+        float right = req.Right;
+
+        if (req.Need == LanePosture.Air)
+        {
+            var jumpTimes = new List<float>();
+
+            if (req.IsGear)
+            {
+                // 跳跃要覆盖整个窗口：J <= left 且 J + AirHold >= right
+                if (right - left > AirHoldSec)
+                    yield break;
+
+                jumpTimes.Add(left);
+                jumpTimes.Add(right - AirHoldSec);
+                jumpTimes.Add((left + right) * 0.5f);
+            }
+            else
+            {
+                jumpTimes.Add(left);
+                jumpTimes.Add(req.Time);
+                jumpTimes.Add(right - GapSec);
+            }
+
+            foreach (float jump in jumpTimes.Distinct())
+            {
+                if (jump < 0f)
+                    continue;
+
+                // 直接起跳
+                yield return new List<KeyDesc>
+                {
+                    new KeyDesc(jump, jump, LanePosture.Air, OsuPlayObjectKind.UtilityTap)
+                };
+
+                // 若此刻还在滞空动画中起不来，先提前落地再起跳
+                yield return new List<KeyDesc>
+                {
+                    new KeyDesc(jump - GapSec, jump - GapSec, LanePosture.Ground, OsuPlayObjectKind.UtilityTap),
+                    new KeyDesc(jump, jump, LanePosture.Air, OsuPlayObjectKind.UtilityTap)
+                };
+            }
+
+            yield break;
+        }
+
+        // 需要地面：补一个落地键（提前落地）
+        var landTimes = req.IsGear
+            ? new[] { left, left - GapSec }
+            : new[] { left, req.Time, right };
+
+        foreach (float land in landTimes.Distinct())
+        {
+            if (land < 0f)
+                continue;
+
+            yield return new List<KeyDesc>
+            {
+                new KeyDesc(land, land, LanePosture.Ground, OsuPlayObjectKind.UtilityTap)
+            };
+        }
+    }
+
+    private static void ResolvePostureRequirements(
+        List<KeyDesc> keys,
+        IReadOnlyList<NoteInfo> notes,
+        IReadOnlyList<NoteInfo> multiNotes)
+    {
+        var holds = notes.Where(n => n.Type == 3 && n.EndTimeSec > n.TimeSec).ToList();
+
+        var requirements = new List<PostureRequirement>();
+        foreach (var note in notes.Where(n => n.Type is 2 or 7).OrderBy(n => n.TimeSec))
+        {
+            if (IsInsideMulti(note, multiNotes))
+                continue;
+
+            // 齿轮 / 收集音符在长按期间自动判定，不需要额外操作
+            if (holds.Any(h => note.TimeSec >= h.TimeSec && note.TimeSec <= h.EndTimeSec))
+                continue;
+
+            bool isGear = note.Type == 2;
+            LanePosture need = isGear
+                ? (note.IsAir ? LanePosture.Ground : LanePosture.Air)
+                : (note.IsAir ? LanePosture.Air : LanePosture.Ground);
+
+            requirements.Add(new PostureRequirement(
+                note.TimeSec,
+                isGear ? BlockWindowSec : MusicWindowSec,
+                need,
+                isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
+        }
+
+        keys.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
+
+        var satisfied = new List<PostureRequirement>();
+        int skipped = 0;
+
+        foreach (var req in requirements)
+        {
+            var spans = BuildPostureSpans(keys);
+            if (IsRequirementSatisfied(spans, req))
+            {
+                satisfied.Add(req);
+                continue;
+            }
+
+            bool solved = false;
+            foreach (var plan in BuildRequirementPlans(req))
+            {
+                var backup = new List<KeyDesc>(keys);
+                keys.AddRange(plan);
+                keys.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
+
+                var newSpans = BuildPostureSpans(keys);
+                bool ok = IsRequirementSatisfied(newSpans, req);
+
+                if (ok)
+                {
+                    foreach (var prev in satisfied)
+                    {
+                        if (!IsRequirementSatisfied(newSpans, prev))
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (ok)
+                {
+                    solved = true;
+                    break;
+                }
+
+                keys.Clear();
+                keys.AddRange(backup);
+            }
+
+            if (solved)
+                satisfied.Add(req);
+            else
+                skipped++;
+        }
+
+        if (skipped > 0)
+            MelonLogger.Warning($"[ManiaInMuse] Posture solver: {skipped}/{requirements.Count} 个收集/齿轮需求无法满足，已跳过（前面的尽量保留）");
     }
 
     // boss 可以空/地任选，阶段1用平衡启发式决定其姿态，阶段2再落到具体轨道。
@@ -320,117 +594,6 @@ internal static class RuntimeOsuMapBuilder
         }
 
         return 0.125;
-    }
-
-    private static void EnsureMusicCollected(List<KeyDesc> keys, NoteInfo note)
-    {
-        LanePosture target = note.IsAir ? LanePosture.Air : LanePosture.Ground;
-        if (IsPostureSatisfied(keys, note.TimeSec, target, MusicWindowSec))
-            return;
-
-        keys.Add(new KeyDesc(note.TimeSec, note.TimeSec, target, OsuPlayObjectKind.UtilityTap));
-    }
-
-    private static void EnsureBlockDodged(List<KeyDesc> keys, NoteInfo note)
-    {
-        LanePosture unsafePosture = note.IsAir ? LanePosture.Air : LanePosture.Ground;
-        LanePosture safePosture = unsafePosture == LanePosture.Air ? LanePosture.Ground : LanePosture.Air;
-
-        if (IsPostureSatisfied(keys, note.TimeSec, safePosture, BlockWindowSec))
-            return;
-        if (!IsPostureUnsafe(keys, note.TimeSec, unsafePosture, BlockWindowSec))
-            return;
-
-        keys.Add(new KeyDesc(note.TimeSec, note.TimeSec, safePosture, OsuPlayObjectKind.UtilityTap));
-    }
-
-    // 齿轮落地修复（阶段1版）：只插入键（姿态），不分配轨道。
-    // 原理：在危险窗口 [GearRiskLowSec, GearRiskHighSec] 内显式插入"提前落地"（地面）+
-    // "重新起跳"（空中，放在齿轮同时），让落地/起跳由显式事件决定。
-    private static void PlanGearLandings(
-        List<KeyDesc> keys,
-        IReadOnlyList<NoteInfo> notes,
-        IReadOnlyList<NoteInfo> multiNotes)
-    {
-        // 地面点击的时刻（按毫秒分组），用于识别"天地双押"：同一时刻既有空中键又有地面键，
-        // 结果是地面状态而非起跳。
-        var groundTapMs = new HashSet<int>(keys
-            .Where(k => !k.IsHold && k.Posture == LanePosture.Ground)
-            .Select(k => (int)Math.Round(k.StartSec * 1000f)));
-
-        // 起跳事件 = 所有空中 tap，排除与地面键同刻的（天地双押）。
-        var jumps = keys
-            .Where(k => !k.IsHold && k.Posture == LanePosture.Air)
-            .Where(k => !groundTapMs.Contains((int)Math.Round(k.StartSec * 1000f)))
-            .Select(k => k.StartSec)
-            .OrderBy(t => t)
-            .ToList();
-        int jumpIndex = 0;
-
-        // "必须保持空中"的对象时刻（地面齿轮 + 空中 music），用于计算落地键下界 Tl：
-        // 落地键不能早于这些对象，否则会把还在靠当前滞空收集/躲避的对象落地丢掉。
-        var airRequirements = notes
-            .Where(n => (n.Type == 2 && !n.IsAir) || (n.Type == 7 && n.IsAir))
-            .Select(n => n.TimeSec)
-            .OrderBy(t => t)
-            .ToList();
-
-        float currentJump = float.NegativeInfinity;
-
-        foreach (var gear in notes.Where(n => n.Type == 2 && !n.IsAir).OrderBy(n => n.TimeSec))
-        {
-            if (IsInsideMulti(gear, multiNotes))
-                continue;
-
-            float t = gear.TimeSec;
-
-            // 吸收早于/等于 t 的起跳事件。只有"已落地"（距上次起跳 >= 动画时长）的空键
-            // 才是真正的新起跳；滞空中的空键是 no-op（不能二段跳），不推进 currentJump。
-            while (jumpIndex < jumps.Count && jumps[jumpIndex] <= t)
-            {
-                float j = jumps[jumpIndex];
-                if (currentJump < 0f || j - currentJump >= AirborneAnimSec)
-                    currentJump = j;
-                jumpIndex++;
-            }
-
-            if (currentJump < 0f)
-            {
-                // 首个齿轮：EnsureBlockDodged 会在 t 处插入空中键起跳，这里预判推进。
-                currentJump = t;
-                continue;
-            }
-
-            float gap = t - currentJump;
-            if (gap < GearRiskLowSec)
-                continue;      // 已被当前跳跃安全覆盖
-            if (gap > GearRiskHighSec)
-            {
-                // 已自然落地：EnsureBlockDodged 会在 t 处插入空中键起跳，预判推进。
-                currentJump = t;
-                continue;
-            }
-
-            // 危险窗口：最后一个"必须保持空中"的对象（无则取 currentJump）
-            float tl = currentJump;
-            foreach (float req in airRequirements)
-            {
-                if (req >= currentJump && req < t)
-                    tl = req;
-            }
-
-            float tg = (tl + t) * 0.5f;   // 提前落地（中点，落在 (Tl, t) 内）
-            float tj = t;                  // 重新起跳 = block 同时按空，无提前量
-
-            // 保证落地键与起跳键至少相差 1ms，避免 PostureAt 按毫秒分组时 ground 把 air 吞掉
-            if (tj - tg < 0.001f)
-                tg = tj - 0.001f;
-
-            keys.Add(new KeyDesc(tg, tg, LanePosture.Ground, OsuPlayObjectKind.UtilityTap));
-            keys.Add(new KeyDesc(tj, tj, LanePosture.Air, OsuPlayObjectKind.UtilityTap));
-
-            currentJump = tj;
-        }
     }
 
     // ===== 阶段2：根据空地键集合分配轨道 =====
