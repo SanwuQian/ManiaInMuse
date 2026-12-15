@@ -144,9 +144,8 @@ public class ProbeMain : MelonMod
     [HarmonyPatch(typeof(AbstractGirlManager), nameof(AbstractGirlManager.SetJumpingAction))]
     private static class JumpActionHook
     {
-        private static void Prefix(object[] __args)
+        private static void Prefix(bool value)
         {
-            bool value = __args.Length > 0 && __args[0] is bool b && b;
             ProbeLog.Write($"JUMP_ACTION {(value ? "ON" : "OFF")} t={T(St())}");
         }
     }
@@ -171,8 +170,7 @@ public class ProbeMain : MelonMod
             {
                 typeof(AbstractGirlManager),
                 typeof(GeneralGirlManager),
-                typeof(RinLenDoubleManager),
-                typeof(TaoistGirlManager)
+                typeof(RinLenDoubleManager)
             };
 
             foreach (var t in types)
@@ -191,26 +189,9 @@ public class ProbeMain : MelonMod
         }
     }
 
-    // ---------- 漏掉音符（含被齿轮命中时的回调） ----------
-    [HarmonyPatch(typeof(AbstractGirlManager), "BeMissed", new[] { typeof(MusicData) })]
-    private static class MissHook
-    {
-        private static void Prefix(object[] __args)
-        {
-            var md = __args.Length > 0 ? __args[0] as MusicData : null;
-            ProbeLog.Write($"MISS {NoteInfo(md)} t={T(St())}");
-        }
-    }
-
-    // ---------- 敌人/齿轮的 MissAndHurt ----------
-    [HarmonyPatch(typeof(BaseEnemyObjectController), nameof(BaseEnemyObjectController.MissAndHurt))]
-    private static class EnemyMissHurtHook
-    {
-        private static void Prefix(object[] __args)
-        {
-            var md = __args.Length > 0 ? __args[0] as MusicData : null;
-            bool arg1 = __args.Length > 1 && __args[1] is bool b && b;
-            ProbeLog.Write($"ENEMY_MISS_HURT {NoteInfo(md)} arg1={arg1} t={T(St())}");
-        }
-    }
+    // 注意：原本挂在 AbstractGirlManager.BeMissed(MusicData) 和
+    // BaseEnemyObjectController.MissAndHurt(MusicData, bool) 上的钩子已移除。
+    // MusicData 是 IL2CPP 里的值类型（struct），Harmony 通过 object[] __args 桥接时
+    // 会走 il2cpp_value_box，导致 AccessViolationException 直接崩溃。
+    // 齿轮时刻由 GAME_START 时打印的 GEARS 列表提供，受害/命中时间用 HURT + GEARS 对照即可。
 }
