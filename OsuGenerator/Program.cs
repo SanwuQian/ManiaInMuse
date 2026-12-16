@@ -402,9 +402,11 @@ internal static class ManiaConverter
     private const int BalanceWindowMs = 4000;
     private const int MusicWindowMs = 50;
     private const int BlockWindowMs = 120;
-    // 有效滞空时长：起跳后这段时间内可以获取空中音符、规避地面齿轮（最后约 100ms 视为地面）�?
+    // 地面打击音符需要提前落地的提前量（经验值，之后由 Probe 实测调整）。
+    private const int GroundNoteLeadMs = 50;
+    // 有效滞空时长：起跳后这段时间内可以获取空中音符、规避地面齿轮（最后约 100ms 视为地面）。
     private const int AirHoldMs = 400;
-    // 滞空动画总时长：期间不能二段跳�?
+    // 滞空动画总时长：期间不能二段跳。
     private const int AirborneAnimMs = 500;
     private const int MultiEndPaddingMs = 80;
 
@@ -412,7 +414,7 @@ internal static class ManiaConverter
     private static readonly int[] GroundLanes = [3, 4, 6];
     private static readonly int[] AllLanes = [1, 2, 3, 4, 5, 6];
 
-    // 阶段1的空地键描述：只含姿态与时间，不含具体轨道。轨道在阶段2分配�?
+    // 阶段1的空地键描述：只含姿态与时间，不含具体轨道。轨道在阶段2分配。
     private readonly struct KeyDesc
     {
         internal readonly int StartMs;
@@ -438,10 +440,10 @@ internal static class ManiaConverter
         var result = new BeatmapModel();
         var multiNotes = notes.Where(n => n.Type == 8).ToList();
 
-        // 阶段1：构建空地键集合（只定姿态，不分轨道�?
+        // 阶段1：构建空地键集合（只定姿态，不分轨道）
         var keys = BuildKeyCollection(notes, options.Bpm);
 
-        // 阶段2：根据集合分配轨�?+ 换轨优化
+        // 阶段2：根据集合分配轨道 + 换轨优化
         result.Objects.AddRange(AssignLanes(keys, multiNotes, options.Bpm));
 
         SortObjects(result.Objects);
@@ -453,7 +455,7 @@ internal static class ManiaConverter
         return result;
     }
 
-    // ===== 阶段1：构建空地键集合（只定姿态，不分轨道�?=====
+    // ===== 阶段1：构建空地键集合（只定姿态，不分轨道） =====
 
     private static List<KeyDesc> BuildKeyCollection(IReadOnlyList<CsvNote> notes, double bpm)
     {
@@ -505,12 +507,12 @@ internal static class ManiaConverter
         return note.EndTimeMs > note.TimeMs || note.LengthMs > 0;
     }
 
-    // ===== 姿态需求：收集音符 + 齿轮（统一阶段�?=====
-    // 两者都�?某时刻要求处于某个姿�?�?
-    //   收集音符 �?需要自身姿态；齿轮 �?需要对面姿态�?
-    // 判定不同�?
+    // ===== 姿态需求：收集音符 + 齿轮（统一阶段） =====
+    // 两者都是"某时刻要求处于某个姿态"：
+    //   收集音符 → 需要自身姿态；齿轮 → 需要对面姿态。
+    // 判定不同：
     //   收集音符：判定窗口内只要有一小段姿态正确即可；
-    //   齿轮：判定窗口必须全程处于安全姿态�?
+    //   齿轮：判定窗口必须全程处于安全姿态。
     private enum PostureNeedKind
     {
         Collect,
@@ -782,6 +784,32 @@ internal static class ManiaConverter
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }
 
+        // 地面打击音符：必须先在「地面」状态才能打到；若音符到达时还在空中，需要在它之前补一个落地键（提前落地）。
+        foreach (var note in notes.Where(n => (n.Type == 1 || n.Type == 4) && !n.IsAir).OrderBy(n => n.TimeMs).ThenBy(n => n.Index))
+        {
+            if (note.IsInside(multiNotes))
+                continue;
+
+            if (holds.Any(h => note.TimeMs >= h.TimeMs && note.TimeMs <= HoldEndMs(h)))
+                continue;
+
+            int lead = Math.Min(GroundNoteLeadMs, note.TimeMs);
+            if (lead <= 0)
+                continue;
+
+            requirements.Add(new PostureRequirement(
+                note.TimeMs - lead / 2,
+                lead / 2,
+                Posture.Ground,
+                PostureNeedKind.Gear));
+        }
+
+        requirements.Sort((a, b) =>
+        {
+            int leftCompare = a.Left.CompareTo(b.Left);
+            return leftCompare != 0 ? leftCompare : a.TimeMs.CompareTo(b.TimeMs);
+        });
+
         keys.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
 
         var satisfied = new List<PostureRequirement>();
@@ -861,14 +889,14 @@ internal static class ManiaConverter
         return ground > air ? Posture.Air : Posture.Ground;
     }
 
-    // 阶段1：multi 结束后立即处于地面，只记录一个地面姿态标记（用于姿态模拟）�?
+    // 阶段1：multi 结束后立即处于地面，只记录一个地面姿态标记（用于姿态模拟）。
     private static void AddMultiMarker(List<KeyDesc> keys, CsvNote note)
     {
         int end = note.EndTimeMs > note.TimeMs ? note.EndTimeMs : note.TimeMs + Math.Max(note.MultiDurationMs, 0);
         keys.Add(new KeyDesc(end, end, Posture.Ground, ObjectReason.Multi));
     }
 
-    // 阶段2：批量分�?multi 轨道（原�?MultiLanes 固定映射）�?
+    // 阶段2：批量分配 multi 轨道（原始 MultiLanes 固定映射）。
     private static void AddMultiBatch(CsvNote note, LaneScheduler scheduler, double bpm)
     {
         int hitCount = Math.Max(1, note.MultiMaxHitCount);
@@ -946,7 +974,7 @@ internal static class ManiaConverter
         var objects = new List<ManiaObject>();
         var scheduler = new LaneScheduler(objects, bpm);
 
-        // �?multi 键：逐个分配轨道（multi 姿态标记在这里跳过�?
+        // 非 multi 键：逐个分配轨道（multi 姿态标记在这里跳过）
         foreach (var key in keys)
         {
             if (key.Reason == ObjectReason.Multi)
@@ -956,7 +984,7 @@ internal static class ManiaConverter
             scheduler.Add(lane, key.StartMs, key.EndMs, key.Reason);
         }
 
-        // multi 键：批量分配（MultiLanes 固定映射�?
+        // multi 键：批量分配（MultiLanes 固定映射）
         foreach (var multi in multiNotes.OrderBy(n => n.TimeMs).ThenBy(n => n.Index))
         {
             AddMultiBatch(multi, scheduler, bpm);
