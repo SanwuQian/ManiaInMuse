@@ -402,8 +402,6 @@ internal static class ManiaConverter
     private const int BalanceWindowMs = 4000;
     private const int MusicWindowMs = 50;
     private const int BlockWindowMs = 120;
-    // 地面打击音符需要提前落地的提前量（经验值，之后由 Probe 实测调整）。
-    private const int GroundNoteLeadMs = 50;
     // 有效滞空时长：起跳后这段时间内可以获取空中音符、规避地面齿轮（最后约 100ms 视为地面）。
     private const int AirHoldMs = 400;
     // 滞空动画总时长：期间不能二段跳。
@@ -783,32 +781,6 @@ internal static class ManiaConverter
                 need,
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }
-
-        // 地面打击音符：必须先在「地面」状态才能打到；若音符到达时还在空中，需要在它之前补一个落地键（提前落地）。
-        foreach (var note in notes.Where(n => (n.Type == 1 || n.Type == 4) && !n.IsAir).OrderBy(n => n.TimeMs).ThenBy(n => n.Index))
-        {
-            if (note.IsInside(multiNotes))
-                continue;
-
-            if (holds.Any(h => note.TimeMs >= h.TimeMs && note.TimeMs <= HoldEndMs(h)))
-                continue;
-
-            int lead = Math.Min(GroundNoteLeadMs, note.TimeMs);
-            if (lead <= 0)
-                continue;
-
-            requirements.Add(new PostureRequirement(
-                note.TimeMs - lead / 2,
-                lead / 2,
-                Posture.Ground,
-                PostureNeedKind.Gear));
-        }
-
-        requirements.Sort((a, b) =>
-        {
-            int leftCompare = a.Left.CompareTo(b.Left);
-            return leftCompare != 0 ? leftCompare : a.TimeMs.CompareTo(b.TimeMs);
-        });
 
         keys.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
 

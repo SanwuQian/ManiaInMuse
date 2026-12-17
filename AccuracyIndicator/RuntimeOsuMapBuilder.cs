@@ -16,8 +16,6 @@ internal static class RuntimeOsuMapBuilder
     private const float MusicWindowSec = 0.05f;
     // 齿轮的判定半窗：整个窗口必须全程处于安全姿态。
     private const float BlockWindowSec = 0.12f;
-    // 地面打击音符需要提前落地的提前量（先给经验值，之后由 Probe 实测调整）。
-    private const float GroundNoteLeadSec = 0.05f;
     private const float MultiEndPaddingSec = 0.08f;
 
     // 本次构建中未能建立左右对拍的 multi 数量，只在结束时汇总成一行日志。
@@ -382,32 +380,6 @@ internal static class RuntimeOsuMapBuilder
                 need,
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }
-
-        // 地面打击音符：必须先在「地面」状态才能打到，若音符到达时还在空中，需要在它之前补一个落地键（提前落地）。
-        foreach (var note in notes.Where(n => (n.Type == 1 || n.Type == 4) && !n.IsAir).OrderBy(n => n.TimeSec))
-        {
-            if (IsInsideMulti(note, multiNotes))
-                continue;
-
-            if (holds.Any(h => note.TimeSec >= h.TimeSec && note.TimeSec <= h.EndTimeSec))
-                continue;
-
-            float lead = Math.Min(GroundNoteLeadSec, note.TimeSec);
-            if (lead <= 0f)
-                continue;
-
-            requirements.Add(new PostureRequirement(
-                note.TimeSec - lead * 0.5f,
-                lead * 0.5f,
-                LanePosture.Ground,
-                PostureNeedKind.Gear));
-        }
-
-        requirements.Sort((a, b) =>
-        {
-            int leftCompare = a.Left.CompareTo(b.Left);
-            return leftCompare != 0 ? leftCompare : a.Time.CompareTo(b.Time);
-        });
 
         keys.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
 
