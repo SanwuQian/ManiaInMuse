@@ -17,6 +17,9 @@ internal static class RuntimeOsuMapBuilder
     // 齿轮：只在齿轮到达时刻 Time 判定一次姿态（谱面都是按该时刻的状态设计的），
     // 探针 CFG 里的 leftRange/rightRange 并不要求整个区间全程安全。
     private const float MultiEndPaddingSec = 0.08f;
+    // 同时出现的长按超过这个时长时，要尽量分到两只手：否则两条长按占满同一侧后，
+    // 期间持续出现的单键会被迫全部交给另一只手，整段失去换手。
+    private const float LongHoldSplitMinSec = 0.5f;
     // “先落地再起跳”兜底方案里，落地键相对起跳点的提前量（从早到晚尝试，给两次输入留出间隔）
     private static readonly float[] LandLeadsSec = { 0.100f, 0.050f, 0.020f, 0.005f, 0.001f };
 
@@ -653,6 +656,9 @@ internal static class RuntimeOsuMapBuilder
     {
         var objects = new List<OsuPlayObject>();
         var scheduler = new RuntimeLaneScheduler(objects, config);
+        // 同一起始时刻的长按组：第一条按正常评分决定手，后续长按优先放到另一只手。
+        // 只处理真正持续较久的长按；几毫秒的短长按仍由多押换轨优化器按“同一只手”编排。
+        var longHoldFirstSide = new Dictionary<int, bool>();
 
         // 非 multi 键：逐个分配轨道（multi 姿态标记在这里跳过）
         foreach (var key in keys)
@@ -660,7 +666,15 @@ internal static class RuntimeOsuMapBuilder
             if (key.Kind == OsuPlayObjectKind.Multi)
                 continue;
 
-            int lane = scheduler.ChooseLane(key.StartSec, key.EndSec, key.Posture);
+            int keyMs = (int)Math.Round(key.StartSec * 1000f);
+            bool isLongHold = key.Kind == OsuPlayObjectKind.Hold && key.EndSec - key.StartSec >= LongHoldSplitMinSec;
+            bool? preferredSide = null;
+            if (isLongHold && longHoldFirstSide.TryGetValue(keyMs, out bool firstLeft))
+                preferredSide = !firstLeft;
+
+            int lane = scheduler.ChooseLane(key.StartSec, key.EndSec, key.Posture, preferredSide);
+            if (isLongHold && !longHoldFirstSide.ContainsKey(keyMs))
+                longHoldFirstSide[keyMs] = config.IsLeftSide(lane);
             scheduler.Add(lane, key.StartSec, key.EndSec, key.Kind);
         }
 
@@ -1766,11 +1780,36 @@ internal static class RuntimeOsuMapBuilder
             _objects.Add(new OsuPlayObject(lane, startSec, Math.Max(startSec, endSec), endSec > startSec, kind));
         }
 
-        internal int ChooseLane(float startSec, float endSec, LanePosture posture)
+        internal int ChooseLane(float startSec, float endSec, LanePosture posture, bool? preferredSide = null)
         {
             int[] lanes = _config.LaneIndexesFor(posture);
             if (lanes.Length == 0)
                 lanes = _config.AllLaneIndexes;
+
+            int bestLane = 0;
+            if (preferredSide.HasValue)
+            {
+                int[] preferredLanes = lanes
+                    .Where(lane => _config.IsLeftSide(lane) == preferredSide.Value)
+                    .ToArray();
+                bestLane = PickBestLane(preferredLanes, startSec, endSec);
+            }
+
+            if (bestLane <= 0)
+                bestLane = PickBestLane(lanes, startSec, endSec);
+            if (bestLane <= 0)
+            {
+                // 没有空闲轨道时沿用默认轨道（静默处理，不再刷日志）
+                bestLane = lanes[0];
+            }
+
+            return bestLane;
+        }
+
+        private int PickBestLane(int[] lanes, float startSec, float endSec)
+        {
+            if (lanes.Length == 0)
+                return 0;
 
             int bestLane = lanes[0];
             double bestScore = double.NegativeInfinity;
@@ -1793,13 +1832,7 @@ internal static class RuntimeOsuMapBuilder
                 }
             }
 
-            if (!foundFreeLane)
-            {
-                // 没有空闲轨道时沿用默认轨道（静默处理，不再刷日志）
-                bestLane = lanes[0];
-            }
-
-            return bestLane;
+            return foundFreeLane ? bestLane : 0;
         }
 
         internal MultiPattern ChooseMultiPattern(float startSec, float endSec, int hitCount, float availableSec)
