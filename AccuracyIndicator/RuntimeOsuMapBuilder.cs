@@ -695,6 +695,7 @@ internal static class RuntimeOsuMapBuilder
         {
             LocalSwapOptimizer.ReduceSingleLaneRepeats(objects, config);
             LocalSwapOptimizer.CoordinateSingleLaneAndChords(objects, config);
+            LocalSwapOptimizer.OptimizeHoldTailChords(objects, config);
         }
         return objects;
     }
@@ -1153,12 +1154,7 @@ internal static class RuntimeOsuMapBuilder
             }
 
             singles.Sort((a, b) => a.Obj.StartSec.CompareTo(b.Obj.StartSec));
-            var presses = objects
-                .Select((Obj, Index) => new IndexedObject(Index, Obj))
-                .Where(x => x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
-                .OrderBy(x => x.Obj.StartSec)
-                .ThenBy(x => x.Obj.Lane)
-                .ToList();
+            var presses = BuildPressEvents(objects);
             int runStart = 0;
             for (int i = 1; i <= singles.Count; i++)
             {
@@ -1173,19 +1169,19 @@ internal static class RuntimeOsuMapBuilder
                 {
                     float firstTime = singles[runStart].Obj.StartSec;
                     float lastTime = singles[i - 1].Obj.StartSec;
-                    IndexedObject? previousPress = null;
+                    PressEvent? previousPress = null;
                     foreach (var press in presses)
                     {
-                        if (press.Obj.StartSec < firstTime - SameTimeEpsilon)
+                        if (press.TimeSec < firstTime - SameTimeEpsilon)
                             previousPress = press;
                         else
                             break;
                     }
 
-                    IndexedObject? nextPress = null;
+                    PressEvent? nextPress = null;
                     foreach (var press in presses)
                     {
-                        if (press.Obj.StartSec > lastTime + SameTimeEpsilon)
+                        if (press.TimeSec > lastTime + SameTimeEpsilon)
                         {
                             nextPress = press;
                             break;
@@ -1195,17 +1191,17 @@ internal static class RuntimeOsuMapBuilder
                     int beforeLane = -1;
                     int afterLane = -1;
                     if (previousPress.HasValue
-                        && firstTime - previousPress.Value.Obj.StartSec <= SingleLaneBoundarySec
-                        && config.IsAirLane(previousPress.Value.Obj.Lane) == config.IsAirLane(singles[runStart].Obj.Lane))
+                        && firstTime - previousPress.Value.TimeSec <= SingleLaneBoundarySec
+                        && config.IsAirLane(previousPress.Value.Lane) == config.IsAirLane(singles[runStart].Obj.Lane))
                     {
-                        beforeLane = previousPress.Value.Obj.Lane;
+                        beforeLane = previousPress.Value.Lane;
                     }
 
                     if (nextPress.HasValue
-                        && nextPress.Value.Obj.StartSec - lastTime <= SingleLaneBoundarySec
-                        && config.IsAirLane(nextPress.Value.Obj.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane))
+                        && nextPress.Value.TimeSec - lastTime <= SingleLaneBoundarySec
+                        && config.IsAirLane(nextPress.Value.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane))
                     {
-                        afterLane = nextPress.Value.Obj.Lane;
+                        afterLane = nextPress.Value.Lane;
                     }
 
                     TryAlternateSingleLaneRun(objects, singles, runStart, i - runStart, beforeLane, afterLane, config);
@@ -1470,12 +1466,7 @@ internal static class RuntimeOsuMapBuilder
                 }
 
                 singles.Sort((a, b) => a.Obj.StartSec.CompareTo(b.Obj.StartSec));
-                var presses = objects
-                    .Select((Obj, Index) => new IndexedObject(Index, Obj))
-                    .Where(x => x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
-                    .OrderBy(x => x.Obj.StartSec)
-                    .ThenBy(x => x.Obj.Lane)
-                    .ToList();
+                var presses = BuildPressEvents(objects);
                 int currentRepeats = CountFlattenedRepeats(objects);
                 int currentOneHandChords = CountOneHandChords(objects, config);
                 double currentShortGapPenalty = CountShortGapPenalty(objects, config);
@@ -1513,6 +1504,80 @@ internal static class RuntimeOsuMapBuilder
             }
         }
 
+        internal static void OptimizeHoldTailChords(List<OsuPlayObject> objects, PlayerConfig config)
+        {
+            if (objects.Count < 3)
+                return;
+
+            for (int pass = 0; pass < 4; pass++)
+            {
+                int allowedConflicts = CountLaneConflicts(objects);
+                int currentRepeats = CountFlattenedRepeats(objects);
+                double currentPenalty = CountShortGapPenalty(objects, config);
+                bool changed = false;
+
+                int[] tailTimes = objects
+                    .Where(o => o.IsHold && o.EndSec > o.StartSec + SameTimeEpsilon)
+                    .Select(o => (int)Math.Round(o.EndSec * 1000f))
+                    .Distinct()
+                    .OrderBy(t => t)
+                    .ToArray();
+                foreach (int tailTimeMs in tailTimes)
+                {
+                    var tail = objects.First(o =>
+                        o.IsHold
+                        && (int)Math.Round(o.EndSec * 1000f) == tailTimeMs);
+                    var tailProbe = new IndexedObject(
+                        -1,
+                        new OsuPlayObject(tail.Lane, tail.EndSec, tail.EndSec, false));
+                    var options = BuildBoundaryOptions(objects, tailProbe, tail.EndSec, false, config);
+
+                    var bestChanges = new Dictionary<int, int>();
+                    int bestRepeats = currentRepeats;
+                    double bestPenalty = currentPenalty;
+                    foreach (var option in options)
+                    {
+                        if (option.Indices.Length == 0)
+                            continue;
+                        var original = option.Indices.ToDictionary(index => index, index => objects[index].Lane);
+                        ApplyBoundaryOption(objects, option);
+
+                        int repeats = CountFlattenedRepeats(objects);
+                        double penalty = CountShortGapPenalty(objects, config);
+                        int conflicts = CountLaneConflicts(objects);
+                        bool improves = conflicts <= allowedConflicts
+                            && (repeats < currentRepeats
+                                || (repeats == currentRepeats && penalty < currentPenalty - 0.0001));
+                        if (improves
+                            && (repeats < bestRepeats
+                                || (repeats == bestRepeats && penalty < bestPenalty - 0.0001)))
+                        {
+                            bestChanges = option.Indices
+                                .Where(index => objects[index].Lane != original[index])
+                                .ToDictionary(index => index, index => objects[index].Lane);
+                            bestRepeats = repeats;
+                            bestPenalty = penalty;
+                        }
+
+                        foreach (var pair in original)
+                            objects[pair.Key] = objects[pair.Key].WithLane(pair.Value);
+                    }
+
+                    if (bestChanges.Count > 0)
+                    {
+                        foreach (var pair in bestChanges)
+                            objects[pair.Key] = objects[pair.Key].WithLane(pair.Value);
+                        currentRepeats = bestRepeats;
+                        currentPenalty = bestPenalty;
+                        changed = true;
+                    }
+                }
+
+                if (!changed)
+                    break;
+            }
+        }
+
         private static bool TryCoordinateRun(
             List<OsuPlayObject> objects,
             List<IndexedObject> singles,
@@ -1526,39 +1591,50 @@ internal static class RuntimeOsuMapBuilder
         {
             float firstTime = singles[start].Obj.StartSec;
             float lastTime = singles[start + count - 1].Obj.StartSec;
-            var presses = objects
-                .Select((Obj, Index) => new IndexedObject(Index, Obj))
-                .Where(x => x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
-                .OrderBy(x => x.Obj.StartSec)
-                .ThenBy(x => x.Obj.Lane)
-                .ToList();
+            var presses = BuildPressEvents(objects);
 
-            IndexedObject? previousPress = null;
+            PressEvent? previousPress = null;
             foreach (var press in presses)
             {
-                if (press.Obj.StartSec < firstTime - SameTimeEpsilon)
+                if (press.TimeSec < firstTime - SameTimeEpsilon)
                     previousPress = press;
                 else
                     break;
             }
 
-            IndexedObject? nextPress = null;
+            PressEvent? nextPress = null;
             foreach (var press in presses)
             {
-                if (press.Obj.StartSec > lastTime + SameTimeEpsilon)
+                if (press.TimeSec > lastTime + SameTimeEpsilon)
                 {
                     nextPress = press;
                     break;
                 }
             }
 
-            var beforeOptions = BuildBoundaryOptions(
+            PressEvent? beforeEvent = previousPress;
+            if (previousPress.HasValue)
+            {
+                foreach (var press in presses)
+                {
+                    if (press.IsHoldEnd
+                        && Math.Abs(press.TimeSec - previousPress.Value.TimeSec) < SameTimeEpsilon
+                        && config.IsAirLane(press.Lane) == config.IsAirLane(singles[start].Obj.Lane))
+                    {
+                        beforeEvent = press;
+                        if (press.Lane == singles[start].Obj.Lane)
+                            break;
+                    }
+                }
+            }
+
+            var beforeOptions = BuildBoundaryOptionsForEvent(
                 objects,
-                previousPress,
+                beforeEvent,
                 firstTime,
                 true,
                 config);
-            var afterOptions = BuildBoundaryOptions(
+            var afterOptions = BuildBoundaryOptionsForEvent(
                 objects,
                 nextPress,
                 lastTime,
@@ -1684,6 +1760,35 @@ internal static class RuntimeOsuMapBuilder
             }
         }
 
+        private static List<BoundaryChordOption> BuildBoundaryOptionsForEvent(
+            List<OsuPlayObject> objects,
+            PressEvent? press,
+            float runTime,
+            bool before,
+            PlayerConfig config)
+        {
+            if (press.HasValue && press.Value.IsHoldEnd)
+            {
+                float gap = before
+                    ? runTime - press.Value.TimeSec
+                    : press.Value.TimeSec - runTime;
+                var fixedResult = new List<BoundaryChordOption>
+                {
+                    BoundaryChordOption.Fixed(gap <= SingleLaneBoundarySec ? press.Value.Lane : -1),
+                };
+                return fixedResult;
+            }
+
+            if (!press.HasValue)
+                return BuildBoundaryOptions(objects, null, runTime, before, config);
+            return BuildBoundaryOptions(
+                objects,
+                new IndexedObject(press.Value.Index, objects[press.Value.Index]),
+                runTime,
+                before,
+                config);
+        }
+
         private static List<BoundaryChordOption> BuildBoundaryOptions(
             List<OsuPlayObject> objects,
             IndexedObject? press,
@@ -1704,6 +1809,12 @@ internal static class RuntimeOsuMapBuilder
                 .Where(x => (int)Math.Round(x.Obj.StartSec * 1000f) == groupMs
                     && (x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold))
                 .ToList();
+            if (group.Count == 0)
+            {
+                result.Add(BoundaryChordOption.Fixed(-1));
+                return result;
+            }
+
             if (group.Count != 2)
             {
                 int fixedLane = before ? group.Max(x => x.Obj.Lane) : group.Min(x => x.Obj.Lane);
@@ -1819,36 +1930,92 @@ internal static class RuntimeOsuMapBuilder
 
         private static int CountFlattenedRepeats(List<OsuPlayObject> objects)
         {
-            var presses = objects
-                .Where(o => o.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
-                .OrderBy(o => o.StartSec)
-                .ThenBy(o => o.Lane)
-                .ToList();
+            var presses = BuildPressEvents(objects);
             int repeats = 0;
-            for (int i = 1; i < presses.Count; i++)
+            List<PressEvent> previousGroup = null;
+            float previousTime = float.NegativeInfinity;
+            foreach (var group in presses
+                .GroupBy(p => (int)Math.Round(p.TimeSec * 1000f))
+                .OrderBy(g => g.Key))
             {
-                if (presses[i].StartSec - presses[i - 1].StartSec <= SingleLaneBoundarySec
-                    && presses[i].Lane == presses[i - 1].Lane)
+                var currentGroup = group.ToList();
+                float currentTime = currentGroup[0].TimeSec;
+                foreach (var laneEvents in currentGroup.GroupBy(p => p.Lane))
+                    repeats += Math.Max(0, laneEvents.Count() - 1);
+
+                if (previousGroup != null && currentTime - previousTime <= SingleLaneBoundarySec)
                 {
-                    repeats++;
+                    var previousByLane = previousGroup.GroupBy(p => p.Lane).ToDictionary(g => g.Key, g => g.ToList());
+                    var currentByLane = currentGroup.GroupBy(p => p.Lane).ToDictionary(g => g.Key, g => g.ToList());
+                    foreach (int lane in previousByLane.Keys.Intersect(currentByLane.Keys))
+                    {
+                        var previousLaneEvents = previousByLane[lane];
+                        var currentLaneEvents = currentByLane[lane];
+                        bool sameHoldOnly = previousLaneEvents.Count == 1
+                            && currentLaneEvents.Count == 1
+                            && previousLaneEvents[0].Index == currentLaneEvents[0].Index
+                            && !previousLaneEvents[0].IsHoldEnd
+                            && currentLaneEvents[0].IsHoldEnd;
+                        if (!sameHoldOnly)
+                            repeats++;
+                    }
                 }
+
+                previousGroup = currentGroup;
+                previousTime = currentTime;
             }
 
             return repeats;
         }
 
-        private static bool HasPlayerPressBetween(List<IndexedObject> presses, float first, float second)
+        private static List<PressEvent> BuildPressEvents(List<OsuPlayObject> objects)
+        {
+            var presses = new List<PressEvent>();
+            for (int index = 0; index < objects.Count; index++)
+            {
+                var obj = objects[index];
+                if (obj.Kind is not (OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold))
+                    continue;
+                presses.Add(new PressEvent(obj.StartSec, obj.Lane, index, false));
+                if (obj.IsHold && obj.EndSec > obj.StartSec + SameTimeEpsilon)
+                    presses.Add(new PressEvent(obj.EndSec, obj.Lane, index, true));
+            }
+
+            return presses
+                .OrderBy(p => p.TimeSec)
+                .ThenBy(p => p.Lane)
+                .ThenBy(p => p.IsHoldEnd)
+                .ToList();
+        }
+
+        private static bool HasPlayerPressBetween(List<PressEvent> presses, float first, float second)
         {
             foreach (var press in presses)
             {
-                if (press.Obj.StartSec <= first + SameTimeEpsilon)
+                if (press.TimeSec <= first + SameTimeEpsilon)
                     continue;
-                if (press.Obj.StartSec >= second - SameTimeEpsilon)
+                if (press.TimeSec >= second - SameTimeEpsilon)
                     return false;
                 return true;
             }
 
             return false;
+        }
+
+        private readonly struct PressEvent
+        {
+            internal readonly float TimeSec;
+            internal readonly int Lane;
+            internal readonly int Index;
+            internal readonly bool IsHoldEnd;
+
+            internal PressEvent(float timeSec, int lane, int index, bool isHoldEnd)
+            {
+                TimeSec = timeSec;
+                Lane = lane;
+                Index = index;
+                IsHoldEnd = isHoldEnd;
+            }
         }
 
         private static double CountShortGapPenalty(List<OsuPlayObject> objects, PlayerConfig config)
