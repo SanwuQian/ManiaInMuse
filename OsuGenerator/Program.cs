@@ -405,8 +405,10 @@ internal static class ManiaConverter
     private const int MusicRightWindowMs = 160;
     // 齿轮：只在齿轮到达时刻 TimeMs 判定一次姿态（谱面都是按该时刻的状态设计的），
     // 探针 CFG 里的 leftRange/rightRange 并不要求整个区间全程安全。
-    // 有效滞空：按空键后前 400ms 视为空中（可避齿轮、判收集音符），滞空共 500ms。
+    // 起跳后滞空总时长 500ms：前 400ms 为有效滞空（可避齿轮、判收集音符），后 100ms 视为地面。
+    // 只有处于地面（或上一次滞空已满 500ms）时按空键才能起跳；滞空期间按空键不会刷新滞空。
     private const int EffectiveAirMs = 400;
+    private const int AirborneMs = 500;
     private const int MultiEndPaddingMs = 80;
 
     private static readonly int[] AirLanes = [1, 2, 5];
@@ -563,8 +565,9 @@ internal static class ManiaConverter
         return Posture.Ground;
     }
 
-    // 按空键（起跳，或滞空中再按空键刷新）后滞空 500ms，其中前 400ms 视为空中（可避齿轮、判收集音符），
-    // 最后 100ms 视为地面；按地面键立即落地；长按期间姿态锁定；同毫秒地面优先（天地双押 = 落地）。
+    // 按空键起跳（仅在已落地时有效）后滞空 500ms，其中前 400ms 视为空中（可避齿轮、判收集音符），
+    // 最后 100ms 视为地面；滞空期间再按空键不会刷新滞空（起跳失败）；
+    // 按地面键立即落地；长按期间姿态锁定；同毫秒地面优先（天地双押 = 落地）。
     private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
     {
         var sorted = keys
@@ -581,6 +584,7 @@ internal static class ManiaConverter
 
         bool grounded = true;
         int airUntil = int.MinValue;
+        int animUntil = int.MinValue;
         int holdUntil = int.MinValue;
         Posture holdPosture = Posture.Ground;
 
@@ -658,9 +662,13 @@ internal static class ManiaConverter
                 }
                 else if (hasAir)
                 {
-                    // 按空键：起跳或刷新滞空（前 400ms 有效滞空）
-                    airUntil = cursor + EffectiveAirMs;
-                    grounded = false;
+                    // 按空键起跳：只有已落地（或上一次滞空已满 500ms）才能起跳，滞空期间按空键不生效
+                    if (grounded || cursor >= animUntil)
+                    {
+                        airUntil = cursor + EffectiveAirMs;
+                        animUntil = cursor + AirborneMs;
+                        grounded = false;
+                    }
                 }
             }
         }
@@ -723,6 +731,7 @@ internal static class ManiaConverter
             {
                 jumpTimes.Add(left);
                 jumpTimes.Add(req.TimeMs);
+                jumpTimes.Add((left + right) / 2);
                 jumpTimes.Add(right - GapMs);
             }
 
@@ -731,10 +740,17 @@ internal static class ManiaConverter
                 if (jump < 0)
                     continue;
 
+                // 直接起跳（先试所有“直接起跳”候选，滞空里起不来才用“先落地再跳”的兜底方案）
                 yield return new List<KeyDesc>
                 {
                     new KeyDesc(jump, jump, Posture.Air, reason)
                 };
+            }
+
+            foreach (int jump in jumpTimes.Distinct())
+            {
+                if (jump < 0)
+                    continue;
 
                 yield return new List<KeyDesc>
                 {

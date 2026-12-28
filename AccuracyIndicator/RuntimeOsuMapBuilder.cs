@@ -7,9 +7,10 @@ internal static class RuntimeOsuMapBuilder
 {
     private const float PreferredMinGapSec = 0.2f;
     private const float BalanceWindowSec = 4f;
-    // 有效滞空时长：起跳（或空中再按空键刷新）后的前 400ms 可以避开齿轮、判定收集类音符；
-    // 滞空总共 500ms，最后 100ms 视为地面。
+    // 起跳后滞空总时长 500ms：前 400ms 为有效滞空（可避开齿轮、判定收集类音符），后 100ms 视为地面。
+    // 只有处于地面（或上一次滞空已满 500ms）时按空键才能起跳；滞空期间按空键不会刷新滞空。
     private const float EffectiveAirSec = 0.4f;
+    private const float AirborneSec = 0.5f;
     // 收集音符判定窗（探针实测）：[Time, Time + 0.16s]，窗口内只要有一小段姿态正确即算收集到。
     private const float MusicLeftWindowSec = 0f;
     private const float MusicRightWindowSec = 0.16f;
@@ -152,9 +153,9 @@ internal static class RuntimeOsuMapBuilder
     }
 
     // 根据当前键集合模拟一条姿态时间线：
-    // 按空键（起跳，或滞空中再按空键刷新）后滞空 500ms，其中前 400ms 视为空中（可避齿轮、判收集音符），
-    // 最后 100ms 视为地面；按地面键立即落地；长按期间姿态锁定；
-    // 同毫秒地面优先（天地双押 = 落地）。
+    // 按空键起跳（仅在已落地时有效）后滞空 500ms，其中前 400ms 视为空中（可避齿轮、判收集音符），
+    // 最后 100ms 视为地面；滞空期间再按空键不会刷新滞空（起跳失败）；
+    // 按地面键立即落地；长按期间姿态锁定；同毫秒地面优先（天地双押 = 落地）。
     private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
     {
         var sorted = keys
@@ -171,6 +172,7 @@ internal static class RuntimeOsuMapBuilder
 
         bool grounded = true;
         float airUntil = float.NegativeInfinity;
+        float animUntil = float.NegativeInfinity;
         float holdUntil = float.NegativeInfinity;
         LanePosture holdPosture = LanePosture.Ground;
 
@@ -242,16 +244,20 @@ internal static class RuntimeOsuMapBuilder
                     holdPosture = groupHoldPosture;
                 }
 
-                if (hasGround)
+            if (hasGround)
+            {
+                grounded = true;
+            }
+            else if (hasAir)
+            {
+                // 按空键起跳：只有已落地（或上一次滞空已满 500ms）才能起跳，滞空期间按空键不生效
+                if (grounded || cursor >= animUntil)
                 {
-                    grounded = true;
-                }
-                else if (hasAir)
-                {
-                    // 按空键：起跳或刷新滞空（前 400ms 有效滞空）
                     airUntil = cursor + EffectiveAirSec;
+                    animUntil = cursor + AirborneSec;
                     grounded = false;
                 }
+            }
             }
         }
 
@@ -313,6 +319,7 @@ internal static class RuntimeOsuMapBuilder
             {
                 jumpTimes.Add(left);
                 jumpTimes.Add(req.Time);
+                jumpTimes.Add((left + right) * 0.5f);
                 jumpTimes.Add(right - GapSec);
             }
 
@@ -321,11 +328,17 @@ internal static class RuntimeOsuMapBuilder
                 if (jump < 0f)
                     continue;
 
-                // 直接起跳
+                // 直接起跳（先试所有“直接起跳”候选，滞空里起不来才用“先落地再跳”的兜底方案）
                 yield return new List<KeyDesc>
                 {
                     new KeyDesc(jump, jump, LanePosture.Air, OsuPlayObjectKind.UtilityTap)
                 };
+            }
+
+            foreach (float jump in jumpTimes.Distinct())
+            {
+                if (jump < 0f)
+                    continue;
 
                 // 若此刻还在滞空动画中起不来，先提前落地再起跳
                 yield return new List<KeyDesc>
