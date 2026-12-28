@@ -12,6 +12,9 @@ internal static class RuntimeOsuMapBuilder
     // 只有处于地面（或上一次滞空已满 500ms）时按空键才能起跳；滞空期间按空键不会刷新滞空。
     private const float EffectiveAirSec = 0.4f;
     private const float AirborneSec = 0.5f;
+    // 自然落地后留出这 100ms 余量再直接起跳；余量不足时先生成提前落地键，再起跳，
+    // 避免把“落地瞬间”当成起跳点，实际帧容错过低。
+    private const float NaturalLandingJumpMarginSec = 0.1f;
     // 收集音符判定窗（探针实测）：[Time, Time + 0.16s]，窗口内只要有一小段姿态正确即算收集到。
     private const float MusicLeftWindowSec = 0f;
     private const float MusicRightWindowSec = 0.16f;
@@ -270,7 +273,7 @@ internal static class RuntimeOsuMapBuilder
             else if (hasAir)
             {
                 // 按空键起跳：只有已落地（或上一次滞空已满 500ms）才能起跳，滞空期间按空键不生效
-                if (grounded || cursor >= animUntil)
+                if (grounded || cursor >= animUntil + NaturalLandingJumpMarginSec)
                 {
                     airUntil = cursor + EffectiveAirSec;
                     animUntil = cursor + AirborneSec;

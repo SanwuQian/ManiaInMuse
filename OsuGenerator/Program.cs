@@ -409,6 +409,8 @@ internal static class ManiaConverter
     // 只有处于地面（或上一次滞空已满 500ms）时按空键才能起跳；滞空期间按空键不会刷新滞空。
     private const int EffectiveAirMs = 400;
     private const int AirborneMs = 500;
+    // 自然落地后留出这 100ms 余量再直接起跳；余量不足时先生成提前落地键，再起跳。
+    private const int NaturalLandingJumpMarginMs = 100;
     private const int MultiEndPaddingMs = 80;
     // “先落地再起跳”兜底方案里，落地键相对起跳点的提前量（从早到晚尝试，给两次输入留出间隔）
     private static readonly int[] LandLeadsMs = { 100, 50, 20, 5, 1 };
@@ -681,7 +683,7 @@ internal static class ManiaConverter
                 else if (hasAir)
                 {
                     // 按空键起跳：只有已落地（或上一次滞空已满 500ms）才能起跳，滞空期间按空键不生效
-                    if (grounded || cursor >= animUntil)
+                if (grounded || cursor >= animUntil + NaturalLandingJumpMarginMs)
                     {
                         airUntil = cursor + EffectiveAirMs;
                         animUntil = cursor + AirborneMs;
