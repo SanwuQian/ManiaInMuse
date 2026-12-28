@@ -7,11 +7,6 @@ internal static class RuntimeOsuMapBuilder
 {
     private const float PreferredMinGapSec = 0.2f;
     private const float BalanceWindowSec = 4f;
-    // 有效滞空时长：起跳后这段时间内可以获取空中音符、规避地面齿轮。
-    // 滞空动画总长约 500ms，最后约 100ms 视为在地面，因此有效滞空约为 400ms。
-    private const float AirHoldSec = 0.400f;
-    // 滞空动画总时长：期间不能二段跳，必须落地后才能重新起跳。
-    private const float AirborneAnimSec = 0.500f;
     // 收集音符的判定半窗：窗口内只要有一小段姿态正确即算收集到。
     private const float MusicWindowSec = 0.05f;
     // 齿轮的判定半窗：整个窗口必须全程处于安全姿态。
@@ -141,18 +136,17 @@ internal static class RuntimeOsuMapBuilder
         }
     }
 
-    private static LanePosture PostureOfState(bool grounded, float airborneUntil, float holdUntil, LanePosture holdPosture, float timeSec)
+    private static LanePosture PostureOfState(bool grounded, float holdUntil, LanePosture holdPosture, float timeSec)
     {
         if (timeSec < holdUntil)
             return holdPosture;
-        if (!grounded && timeSec < airborneUntil)
-            return LanePosture.Air;
-        return LanePosture.Ground;
+        return grounded ? LanePosture.Ground : LanePosture.Air;
     }
 
     // 根据当前键集合模拟一条姿态时间线：
-    // 有效滞空 0.4s（之后算地面）、起跳动画 0.5s 内不能再起跳、落地立即结束滞空、
-    // 长按期间锁定姿态、同毫秒地面优先（天地双押 = 落地）。
+    // 起跳后一直保持滞空（不会自动落地），直到按到地面键、长按结束或 multi 结束才回地面；
+    // 滞空期间再按空键不会再次起跳（不能二段跳）；长按期间姿态锁定；
+    // 同毫秒地面优先（天地双押 = 落地）。
     private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
     {
         var sorted = keys
@@ -168,8 +162,6 @@ internal static class RuntimeOsuMapBuilder
         }
 
         bool grounded = true;
-        float airUntil = float.NegativeInfinity;
-        float animUntil = float.NegativeInfinity;
         float holdUntil = float.NegativeInfinity;
         LanePosture holdPosture = LanePosture.Ground;
 
@@ -179,17 +171,23 @@ internal static class RuntimeOsuMapBuilder
         while (true)
         {
             float nextKey = i < sorted.Count ? sorted[i].StartSec : float.PositiveInfinity;
-            float nextAirEnd = !grounded && airUntil > cursor ? airUntil : float.PositiveInfinity;
             float nextHoldEnd = holdUntil > cursor ? holdUntil : float.PositiveInfinity;
-            float next = Math.Min(nextKey, Math.Min(nextAirEnd, nextHoldEnd));
+            float next = Math.Min(nextKey, nextHoldEnd);
 
             if (float.IsPositiveInfinity(next))
                 break;
 
             if (next > cursor)
             {
-                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, holdUntil, holdPosture, cursor)));
                 cursor = next;
+            }
+
+            // 长按结束：回到地面姿态（处理一次后清掉 holdUntil，避免后续把起跳状态覆盖掉）
+            if (holdUntil > float.NegativeInfinity && holdUntil <= cursor + 0.0005f)
+            {
+                grounded = true;
+                holdUntil = float.NegativeInfinity;
             }
 
             if (nextKey <= cursor + 0.0005f)
@@ -238,16 +236,15 @@ internal static class RuntimeOsuMapBuilder
                 {
                     grounded = true;
                 }
-                else if (hasAir && (grounded || cursor >= animUntil))
+                else if (hasAir && grounded)
                 {
-                    airUntil = cursor + AirHoldSec;
-                    animUntil = cursor + AirborneAnimSec;
+                    // 只有在地面时按空键才算起跳；滞空期间的空键是普通打击，不改变滞空状态
                     grounded = false;
                 }
             }
         }
 
-        spans.Add(new PostureSpan(cursor, float.PositiveInfinity, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+        spans.Add(new PostureSpan(cursor, float.PositiveInfinity, PostureOfState(grounded, holdUntil, holdPosture, cursor)));
         return spans;
     }
 
@@ -298,12 +295,8 @@ internal static class RuntimeOsuMapBuilder
 
             if (req.IsGear)
             {
-                // 跳跃要覆盖整个窗口：J <= left 且 J + AirHold >= right
-                if (right - left > AirHoldSec)
-                    yield break;
-
+                // 起跳后可以一直滞空，跳到窗口起点即可覆盖整个窗口
                 jumpTimes.Add(left);
-                jumpTimes.Add(right - AirHoldSec);
                 jumpTimes.Add((left + right) * 0.5f);
             }
             else

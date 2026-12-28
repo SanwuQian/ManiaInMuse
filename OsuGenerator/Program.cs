@@ -402,10 +402,6 @@ internal static class ManiaConverter
     private const int BalanceWindowMs = 4000;
     private const int MusicWindowMs = 50;
     private const int BlockWindowMs = 120;
-    // 有效滞空时长：起跳后这段时间内可以获取空中音符、规避地面齿轮（最后约 100ms 视为地面）。
-    private const int AirHoldMs = 400;
-    // 滞空动画总时长：期间不能二段跳。
-    private const int AirborneAnimMs = 500;
     private const int MultiEndPaddingMs = 80;
 
     private static readonly int[] AirLanes = [1, 2, 5];
@@ -551,13 +547,11 @@ internal static class ManiaConverter
         }
     }
 
-    private static Posture PostureOfState(bool grounded, int airborneUntil, int holdUntil, Posture holdPosture, int timeMs)
+    private static Posture PostureOfState(bool grounded, int holdUntil, Posture holdPosture, int timeMs)
     {
         if (timeMs < holdUntil)
             return holdPosture;
-        if (!grounded && timeMs < airborneUntil)
-            return Posture.Air;
-        return Posture.Ground;
+        return grounded ? Posture.Ground : Posture.Air;
     }
 
     private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
@@ -575,8 +569,6 @@ internal static class ManiaConverter
         }
 
         bool grounded = true;
-        int airUntil = int.MinValue;
-        int animUntil = int.MinValue;
         int holdUntil = int.MinValue;
         Posture holdPosture = Posture.Ground;
 
@@ -586,17 +578,23 @@ internal static class ManiaConverter
         while (true)
         {
             int nextKey = i < sorted.Count ? sorted[i].StartMs : int.MaxValue;
-            int nextAirEnd = !grounded && airUntil > cursor ? airUntil : int.MaxValue;
             int nextHoldEnd = holdUntil > cursor ? holdUntil : int.MaxValue;
-            int next = Math.Min(nextKey, Math.Min(nextAirEnd, nextHoldEnd));
+            int next = Math.Min(nextKey, nextHoldEnd);
 
             if (next == int.MaxValue)
                 break;
 
             if (next > cursor)
             {
-                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, holdUntil, holdPosture, cursor)));
                 cursor = next;
+            }
+
+            // 长按结束：回到地面姿态（处理一次后清掉 holdUntil，避免后续把起跳状态覆盖掉）
+            if (holdUntil > int.MinValue && holdUntil <= cursor)
+            {
+                grounded = true;
+                holdUntil = int.MinValue;
             }
 
             if (nextKey <= cursor)
@@ -645,16 +643,15 @@ internal static class ManiaConverter
                 {
                     grounded = true;
                 }
-                else if (hasAir && (grounded || cursor >= animUntil))
+                else if (hasAir && grounded)
                 {
-                    airUntil = cursor + AirHoldMs;
-                    animUntil = cursor + AirborneAnimMs;
+                    // 只有在地面时按空键才算起跳；滞空期间的空键是普通打击，不改变滞空状态
                     grounded = false;
                 }
             }
         }
 
-        spans.Add(new PostureSpan(cursor, int.MaxValue, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+        spans.Add(new PostureSpan(cursor, int.MaxValue, PostureOfState(grounded, holdUntil, holdPosture, cursor)));
         return spans;
     }
 
@@ -704,11 +701,8 @@ internal static class ManiaConverter
 
             if (req.IsGear)
             {
-                if (right - left > AirHoldMs)
-                    yield break;
-
+                // 起跳后可以一直滞空，跳到窗口起点即可覆盖整个窗口
                 jumpTimes.Add(left);
-                jumpTimes.Add(right - AirHoldMs);
                 jumpTimes.Add((left + right) / 2);
             }
             else
@@ -1537,7 +1531,7 @@ internal static class ManiaConverter
                 return Posture.Ground;
             if (groundAtLastTime)
                 return Posture.Ground;
-            if (airAtLastTime && timeMs <= lastTime + AirHoldMs)
+            if (airAtLastTime)
                 return Posture.Air;
 
             return posture;
