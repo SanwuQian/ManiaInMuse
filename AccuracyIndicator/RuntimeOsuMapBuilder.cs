@@ -1350,6 +1350,7 @@ internal static class RuntimeOsuMapBuilder
             }
 
             int conflictsBefore = checkGlobalConflicts ? CountLaneConflicts(objects) : 0;
+            int holdOverlapsBefore = checkGlobalConflicts ? CountHoldKeyOverlaps(objects) : 0;
             var originalLanes = new int[count];
             for (int i = 0; i < count; i++)
                 originalLanes[i] = objects[singles[start + i].Index].Lane;
@@ -1360,7 +1361,9 @@ internal static class RuntimeOsuMapBuilder
                     objects[index] = objects[index].WithLane(chosen[i]);
             }
 
-            if (checkGlobalConflicts && CountLaneConflicts(objects) > conflictsBefore)
+            if (checkGlobalConflicts
+                && (CountLaneConflicts(objects) > conflictsBefore
+                    || CountHoldKeyOverlaps(objects) > holdOverlapsBefore))
             {
                 for (int i = 0; i < count; i++)
                     objects[singles[start + i].Index] = objects[singles[start + i].Index].WithLane(originalLanes[i]);
@@ -1451,6 +1454,7 @@ internal static class RuntimeOsuMapBuilder
                 return;
 
             int allowedConflicts = CountLaneConflicts(objects);
+            int allowedHoldOverlaps = CountHoldKeyOverlaps(objects);
             for (int pass = 0; pass < 8; pass++)
             {
                 var singles = new List<IndexedObject>();
@@ -1488,6 +1492,7 @@ internal static class RuntimeOsuMapBuilder
                             runStart,
                             i - runStart,
                             allowedConflicts,
+                            allowedHoldOverlaps,
                             ref currentRepeats,
                             ref currentOneHandChords,
                             ref currentShortGapPenalty,
@@ -1512,6 +1517,7 @@ internal static class RuntimeOsuMapBuilder
             for (int pass = 0; pass < 4; pass++)
             {
                 int allowedConflicts = CountLaneConflicts(objects);
+                int allowedHoldOverlaps = CountHoldKeyOverlaps(objects);
                 int currentRepeats = CountFlattenedRepeats(objects);
                 double currentPenalty = CountShortGapPenalty(objects, config);
                 bool changed = false;
@@ -1545,7 +1551,9 @@ internal static class RuntimeOsuMapBuilder
                         int repeats = CountFlattenedRepeats(objects);
                         double penalty = CountShortGapPenalty(objects, config);
                         int conflicts = CountLaneConflicts(objects);
+                        int holdOverlaps = CountHoldKeyOverlaps(objects);
                         bool improves = conflicts <= allowedConflicts
+                            && holdOverlaps <= allowedHoldOverlaps
                             && (repeats < currentRepeats
                                 || (repeats == currentRepeats && penalty < currentPenalty - 0.0001));
                         if (improves
@@ -1584,6 +1592,7 @@ internal static class RuntimeOsuMapBuilder
             int start,
             int count,
             int allowedConflicts,
+            int allowedHoldOverlaps,
             ref int currentRepeats,
             ref int currentOneHandChords,
             ref double currentShortGapPenalty,
@@ -1691,13 +1700,17 @@ internal static class RuntimeOsuMapBuilder
                     int oneHandChords = currentOneHandChords;
                     double shortGapPenalty = currentShortGapPenalty;
                     bool improves = false;
-                    if (repeats < currentRepeats && CountLaneConflicts(objects) <= allowedConflicts)
+                    if (repeats < currentRepeats
+                        && CountLaneConflicts(objects) <= allowedConflicts
+                        && CountHoldKeyOverlaps(objects) <= allowedHoldOverlaps)
                     {
                         oneHandChords = CountOneHandChords(objects, config);
                         shortGapPenalty = CountShortGapPenalty(objects, config);
                         improves = true;
                     }
-                    else if (repeats == currentRepeats && CountLaneConflicts(objects) <= allowedConflicts)
+                    else if (repeats == currentRepeats
+                        && CountLaneConflicts(objects) <= allowedConflicts
+                        && CountHoldKeyOverlaps(objects) <= allowedHoldOverlaps)
                     {
                         shortGapPenalty = CountShortGapPenalty(objects, config);
                         if (shortGapPenalty < currentShortGapPenalty - 0.0001)
@@ -2065,6 +2078,43 @@ internal static class RuntimeOsuMapBuilder
             }
 
             return count;
+        }
+
+        private static int CountHoldKeyOverlaps(List<OsuPlayObject> objects)
+        {
+            int overlaps = 0;
+            for (int i = 0; i < objects.Count; i++)
+            {
+                var hold = objects[i];
+                if (!hold.IsHold || hold.EndSec <= hold.StartSec + SameTimeEpsilon)
+                    continue;
+                for (int j = 0; j < objects.Count; j++)
+                {
+                    if (i == j)
+                        continue;
+                    var other = objects[j];
+                    if (other.Lane != hold.Lane)
+                        continue;
+
+                    if (other.StartSec > hold.StartSec + SameTimeEpsilon
+                        && other.StartSec < hold.EndSec - SameTimeEpsilon)
+                    {
+                        overlaps++;
+                    }
+                    else if (Math.Abs(other.StartSec - hold.StartSec) < SameTimeEpsilon)
+                    {
+                        overlaps++;
+                    }
+                    else if (other.IsHold
+                        && other.StartSec < hold.EndSec - SameTimeEpsilon
+                        && other.EndSec > hold.StartSec + SameTimeEpsilon)
+                    {
+                        overlaps++;
+                    }
+                }
+            }
+
+            return overlaps;
         }
 
         private static int CountLaneConflicts(List<OsuPlayObject> objects)
