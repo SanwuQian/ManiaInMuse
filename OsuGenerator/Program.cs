@@ -549,12 +549,15 @@ internal static class ManiaConverter
         internal readonly int Start;
         internal readonly int End;
         internal readonly Posture Posture;
+        // 仅“姿态”还不够：起跳后 400~500ms 的尾段按地面姿态处理，但角色仍在滞空中，并没有落地。
+        internal readonly bool Landed;
 
-        internal PostureSpan(int start, int end, Posture posture)
+        internal PostureSpan(int start, int end, Posture posture, bool landed)
         {
             Start = start;
             End = end;
             Posture = posture;
+            Landed = landed;
         }
     }
 
@@ -567,8 +570,17 @@ internal static class ManiaConverter
         return Posture.Ground;
     }
 
-    // 按空键起跳（仅在已落地时有效）后滞空 500ms，其中前 400ms 视为空中（可避齿轮、判收集音符），
-    // 最后 100ms 视为地面；滞空期间再按空键不会刷新滞空（起跳失败）；
+    // 角色是否真的已经落地。有效滞空结束（400ms）只表示姿态变成地面等价，真正落地要等 500ms 滞空结束，
+    // 或中途按地面键。空中长按期间仍锁在空中，不算落地。
+    private static bool IsLandedState(bool grounded, int animUntil, int holdUntil, Posture holdPosture, int timeMs)
+    {
+        if (timeMs < holdUntil)
+            return holdPosture == Posture.Ground;
+        return grounded || timeMs >= animUntil;
+    }
+
+    // 按空键起跳（仅在已落地时有效）后滞空 500ms，其中前 400ms 视为空中，
+    // 后 100ms 的姿态按地面等价处理，但角色仍未落地；滞空期间再按空键不会刷新滞空（起跳失败）；
     // 按地面键立即落地；长按期间姿态锁定；同毫秒地面优先（天地双押 = 落地）。
     private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
     {
@@ -580,7 +592,7 @@ internal static class ManiaConverter
         var spans = new List<PostureSpan>();
         if (sorted.Count == 0)
         {
-            spans.Add(new PostureSpan(0, int.MaxValue, Posture.Ground));
+            spans.Add(new PostureSpan(0, int.MaxValue, Posture.Ground, true));
             return spans;
         }
 
@@ -605,7 +617,11 @@ internal static class ManiaConverter
 
             if (next > cursor)
             {
-                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+                spans.Add(new PostureSpan(
+                    cursor,
+                    next,
+                    PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor),
+                    IsLandedState(grounded, animUntil, holdUntil, holdPosture, cursor)));
                 cursor = next;
             }
 
@@ -675,7 +691,11 @@ internal static class ManiaConverter
             }
         }
 
-        spans.Add(new PostureSpan(cursor, int.MaxValue, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
+        spans.Add(new PostureSpan(
+            cursor,
+            int.MaxValue,
+            PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor),
+            IsLandedState(grounded, animUntil, holdUntil, holdPosture, cursor)));
         return spans;
     }
 
@@ -706,8 +726,11 @@ internal static class ManiaConverter
                 continue;
             if (span.Start >= right)
                 break;
-            if (span.Posture == req.Need)
-                return true;
+            if (span.Posture != req.Need)
+                continue;
+            if (req.Need == Posture.Ground && !span.Landed)
+                continue;
+            return true;
         }
 
         return false;
