@@ -30,6 +30,7 @@ internal class Main : MelonMod
     internal static float CurrentBpm;
     internal static float CurrentRuntimeBpm;
     internal static string CurrentSongName = string.Empty;
+    internal static string CurrentSongTitle = string.Empty;
     internal static PlayerConfig ActiveConfig;
 
     public override void OnInitializeMelon()
@@ -117,7 +118,7 @@ internal class Main : MelonMod
 
             try
             {
-                MapLoader.SaveCurrentMap(Notes, CurrentBpm, CurrentRuntimeBpm, CurrentSongName, playerConfig);
+                MapLoader.SaveCurrentMap(Notes, CurrentBpm, CurrentRuntimeBpm, CurrentSongName, CurrentSongTitle, playerConfig);
             }
             catch (Exception ex)
             {
@@ -145,7 +146,7 @@ internal class Main : MelonMod
                 MelonLogger.Error($"[ManiaInMuse] Failed to load player map: {ex}");
             }
 
-            MelonLogger.Msg($"[ManiaInMuse] Loaded {Notes.Count} notes, first={Notes[0].TimeSec:F2}s last={Notes[^1].TimeSec:F2}s bpm={CurrentBpm:F3} runtimeBpm={CurrentRuntimeBpm:F3} song={CurrentSongName}");
+            MelonLogger.Msg($"[ManiaInMuse] Loaded {Notes.Count} notes, first={Notes[0].TimeSec:F2}s last={Notes[^1].TimeSec:F2}s bpm={CurrentBpm:F3} runtimeBpm={CurrentRuntimeBpm:F3} song={CurrentSongName} title={CurrentSongTitle}");
         }
     }
 
@@ -289,6 +290,7 @@ internal class Main : MelonMod
         CurrentBpm = 0;
         CurrentRuntimeBpm = 0;
         CurrentSongName = string.Empty;
+        CurrentSongTitle = string.Empty;
         ZeroCounters();
 
         if (destroyHud)
@@ -474,13 +476,15 @@ internal class Main : MelonMod
     private static void ReadCurrentSongName()
     {
         CurrentSongName = string.Empty;
+        CurrentSongTitle = string.Empty;
 
         try
         {
             var musicInfo = AccessTools.Property(typeof(BattleHelper), "MusicInfo")?.GetValue(null);
             CurrentSongName = ReadStringMember(musicInfo, "name");
+            CurrentSongTitle = ReadStringMember(musicInfo, "musicName");
             if (CurrentSongName.Length == 0)
-                CurrentSongName = ReadStringMember(musicInfo, "musicName");
+                CurrentSongName = CurrentSongTitle;
         }
         catch (Exception ex)
         {
