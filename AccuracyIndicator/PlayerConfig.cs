@@ -10,7 +10,7 @@ internal sealed class PlayerConfig
     private const int MaxKeyCount = 7;
     private const int DefaultKeyCount = 4;
 
-    internal float OffsetMs { get; private set; } = -20f;
+    internal float OffsetMs { get; private set; }
     internal float FallTimeMs { get; private set; } = 430f;
     internal float TrackWidth { get; private set; } = 600f;
     internal float TrackHeight { get; private set; } = 1280f;
@@ -496,7 +496,7 @@ internal sealed class PlayerConfig
                     """
                     [Player]
                     # Visual timing offset in milliseconds, range -1000 to 1000. Positive values make notes fall later.
-                    OffsetMs = -20
+                    OffsetMs = 0
 
                     # Time from note spawn at top to judgement line, in milliseconds.
                     FallTimeMs = 430

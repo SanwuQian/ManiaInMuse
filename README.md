@@ -67,7 +67,7 @@ Muse Dash/UserData/ManiaInMuse/maps/
 
 ```ini
 [Player]
-OffsetMs = -20
+OffsetMs = 0
 FallTimeMs = 430
 TrackWidth = 600
 TrackHeight = 1280
@@ -172,4 +172,4 @@ D:\_1 Resourse\_Tool\musedash\mods\ManiaInMuse\debug\ManiaInMuse.dll
 
 ## 当前版本
 
-`2.1.23`
+`2.1.24`

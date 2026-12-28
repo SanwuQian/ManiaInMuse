@@ -7,7 +7,15 @@ internal static class MapLoader
 {
     private const string ExportDirectory = "UserData\\ManiaInMuse\\maps";
 
-    internal static void SaveCurrentMap(IReadOnlyList<NoteInfo> notes, float bpm, float runtimeBpm, string songName, string songTitle, PlayerConfig config)
+    internal static void SaveCurrentMap(
+        IReadOnlyList<NoteInfo> notes,
+        float bpm,
+        float runtimeBpm,
+        string songName,
+        string songTitle,
+        PlayerConfig config,
+        string modVersion,
+        string mapKey)
     {
         if (notes.Count == 0)
             return;
@@ -17,7 +25,7 @@ internal static class MapLoader
         string fileName = $"{DateTime.Now:yyyyMMdd_HHmmss_fff}_{notes.Count}_notes.csv";
         string path = Path.Combine(ExportDirectory, fileName);
         string latestPath = Path.Combine(ExportDirectory, "latest.csv");
-        string csv = BuildCsv(notes, bpm, runtimeBpm, songName, songTitle);
+        string csv = BuildCsv(notes, bpm, runtimeBpm, songName, songTitle, modVersion, mapKey);
 
         File.WriteAllText(path, csv, Encoding.UTF8);
         File.WriteAllText(latestPath, csv, Encoding.UTF8);
@@ -59,10 +67,18 @@ internal static class MapLoader
         }
     }
 
-    private static string BuildCsv(IReadOnlyList<NoteInfo> notes, float bpm, float runtimeBpm, string songName, string songTitle)
+    private static string BuildCsv(
+        IReadOnlyList<NoteInfo> notes,
+        float bpm,
+        float runtimeBpm,
+        string songName,
+        string songTitle,
+        string modVersion,
+        string mapKey)
     {
         var sb = new StringBuilder();
         sb.Append("# bpm=").Append(ToFloat(bpm)).Append(",runtime_bpm=").Append(ToFloat(runtimeBpm));
+        sb.Append(",mod_version=").Append(modVersion).Append(",map_key=").Append(mapKey);
         if (!string.IsNullOrWhiteSpace(songName))
             sb.Append(",song=").Append(SanitizeSongName(songName));
         if (!string.IsNullOrWhiteSpace(songTitle))

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace AccuracyIndicator;
@@ -1477,6 +1478,7 @@ internal static class RuntimeOsuMapBuilder
                     .ToList();
                 int currentRepeats = CountFlattenedRepeats(objects);
                 int currentOneHandChords = CountOneHandChords(objects, config);
+                double currentShortGapPenalty = CountShortGapPenalty(objects, config);
                 bool changed = false;
                 int runStart = 0;
                 for (int i = 1; i <= singles.Count; i++)
@@ -1497,6 +1499,7 @@ internal static class RuntimeOsuMapBuilder
                             allowedConflicts,
                             ref currentRepeats,
                             ref currentOneHandChords,
+                            ref currentShortGapPenalty,
                             config))
                     {
                         changed = true;
@@ -1518,6 +1521,7 @@ internal static class RuntimeOsuMapBuilder
             int allowedConflicts,
             ref int currentRepeats,
             ref int currentOneHandChords,
+            ref double currentShortGapPenalty,
             PlayerConfig config)
         {
             float firstTime = singles[start].Obj.StartSec;
@@ -1564,6 +1568,7 @@ internal static class RuntimeOsuMapBuilder
             var bestChanges = new Dictionary<int, int>();
             int bestRepeats = currentRepeats;
             int bestOneHandChords = currentOneHandChords;
+            double bestShortGapPenalty = currentShortGapPenalty;
             int bestChangesCount = int.MaxValue;
 
             foreach (var before in beforeOptions)
@@ -1608,23 +1613,49 @@ internal static class RuntimeOsuMapBuilder
 
                     int repeats = CountFlattenedRepeats(objects);
                     int oneHandChords = currentOneHandChords;
+                    double shortGapPenalty = currentShortGapPenalty;
                     bool improves = false;
                     if (repeats < currentRepeats && CountLaneConflicts(objects) <= allowedConflicts)
                     {
                         oneHandChords = CountOneHandChords(objects, config);
+                        shortGapPenalty = CountShortGapPenalty(objects, config);
                         improves = true;
                     }
-                    bool better = improves
-                        && (repeats < bestRepeats
-                            || (repeats == bestRepeats
-                                && (oneHandChords > bestOneHandChords
-                                    || (oneHandChords == bestOneHandChords
-                                        && candidateChanges.Count < bestChangesCount))));
+                    else if (repeats == currentRepeats && CountLaneConflicts(objects) <= allowedConflicts)
+                    {
+                        shortGapPenalty = CountShortGapPenalty(objects, config);
+                        if (shortGapPenalty < currentShortGapPenalty - 0.0001)
+                        {
+                            oneHandChords = CountOneHandChords(objects, config);
+                            improves = true;
+                        }
+                    }
+
+                    bool better = false;
+                    if (improves)
+                    {
+                        if (repeats < bestRepeats)
+                            better = true;
+                        else if (repeats == bestRepeats)
+                        {
+                            if (shortGapPenalty < bestShortGapPenalty - 0.0001)
+                                better = true;
+                            else if (Math.Abs(shortGapPenalty - bestShortGapPenalty) <= 0.0001)
+                            {
+                                if (oneHandChords > bestOneHandChords)
+                                    better = true;
+                                else if (oneHandChords == bestOneHandChords
+                                    && candidateChanges.Count < bestChangesCount)
+                                    better = true;
+                            }
+                        }
+                    }
                     if (better)
                     {
                         bestChanges = candidateChanges;
                         bestRepeats = repeats;
                         bestOneHandChords = oneHandChords;
+                        bestShortGapPenalty = shortGapPenalty;
                         bestChangesCount = candidateChanges.Count;
                     }
 
@@ -1640,6 +1671,7 @@ internal static class RuntimeOsuMapBuilder
                 objects[pair.Key] = objects[pair.Key].WithLane(pair.Value);
             currentRepeats = bestRepeats;
             currentOneHandChords = bestOneHandChords;
+            currentShortGapPenalty = bestShortGapPenalty;
             return true;
         }
 
@@ -1817,6 +1849,25 @@ internal static class RuntimeOsuMapBuilder
             }
 
             return false;
+        }
+
+        private static double CountShortGapPenalty(List<OsuPlayObject> objects, PlayerConfig config)
+        {
+            double penalty = 0;
+            foreach (var laneGroup in objects
+                .Where(o => o.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
+                .GroupBy(o => o.Lane))
+            {
+                var ordered = laneGroup.OrderBy(o => o.StartSec).ToList();
+                for (int i = 1; i < ordered.Count; i++)
+                {
+                    float gap = ordered[i].StartSec - ordered[i - 1].EndSec;
+                    if (gap < config.ShortGapTargetSec)
+                        penalty += config.ShortGapTargetSec - gap;
+                }
+            }
+
+            return penalty;
         }
 
         private static int CountOneHandChords(List<OsuPlayObject> objects, PlayerConfig config)
@@ -2805,13 +2856,112 @@ internal static class RuntimeOsuMapBuilder
 internal static class RuntimeOsuWriter
 {
     private const string ExportDirectory = "UserData\\ManiaInMuse\\maps";
+    private const string VersionMarker = "// ManiaInMuse.ModVersion=";
+    private const string MapKeyMarker = "// ManiaInMuse.MapKey=";
 
-    internal static void SaveLatest(IReadOnlyList<OsuPlayObject> objects, float bpm, PlayerConfig config)
+    internal static string CurrentModVersion
+    {
+        get
+        {
+            Version version = typeof(RuntimeOsuWriter).Assembly.GetName().Version;
+            return version == null
+                ? "unknown"
+                : $"{version.Major}.{version.Minor}.{version.Build}";
+        }
+    }
+
+    internal static string ComputeMapKey(
+        IReadOnlyList<NoteInfo> notes,
+        float bpm,
+        float runtimeBpm,
+        string songName,
+        string songTitle,
+        PlayerConfig config)
+    {
+        var sb = new StringBuilder();
+        AppendKeyPart(sb, "mod", CurrentModVersion);
+        AppendKeyPart(sb, "bpm", bpm.ToString("R", CultureInfo.InvariantCulture));
+        AppendKeyPart(sb, "runtimeBpm", runtimeBpm.ToString("R", CultureInfo.InvariantCulture));
+        AppendKeyPart(sb, "song", songName ?? string.Empty);
+        AppendKeyPart(sb, "title", songTitle ?? string.Empty);
+        AppendKeyPart(sb, "keyCount", config.KeyCount.ToString(CultureInfo.InvariantCulture));
+        foreach (LaneDefinition lane in config.Lanes)
+        {
+            AppendKeyPart(
+                sb,
+                "lane",
+                $"{lane.Index},{lane.OsuX},{(config.IsAirLane(lane.Index) ? "A" : "G")},{(config.IsLeftSide(lane.Index) ? "L" : "R")}");
+        }
+
+        AppendKeyPart(sb, "optimizer", $"{config.EnableLocalSwapOptimizer},{config.OptimizerChordWindowMs},{config.OptimizerMinTriggerChordCount},{config.OptimizerMinConsecutiveChords}");
+        AppendKeyPart(sb, "shortGap", $"{config.EnableShortGapRepair},{config.ShortGapTargetMs},{config.ShortGapHardMinMs},{config.ShortGapSegmentPaddingMs},{config.ShortGapSegmentBreakMs}");
+        foreach (NoteInfo note in notes)
+        {
+            AppendKeyPart(
+                sb,
+                "note",
+                $"{note.TimeSec.ToString("R", CultureInfo.InvariantCulture)},{note.EndTimeSec.ToString("R", CultureInfo.InvariantCulture)},{note.Type},{note.IsAir},{note.MultiLowThreshold},{note.MultiMidThreshold},{note.MultiHighThreshold},{note.MultiMaxHitCount},{note.MultiDurationSec.ToString("R", CultureInfo.InvariantCulture)}");
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash);
+    }
+
+    private static void AppendKeyPart(StringBuilder sb, string name, string value)
+    {
+        sb.Append(name).Append('=').Append(value).Append('\n');
+    }
+
+    internal static bool TryLoadLatest(
+        string modVersion,
+        string mapKey,
+        PlayerConfig config,
+        out IReadOnlyList<OsuPlayObject> objects)
+    {
+        objects = Array.Empty<OsuPlayObject>();
+        string path = Path.Combine(ExportDirectory, "latest.osu");
+        if (!File.Exists(path))
+            return false;
+
+        string fileVersion = null;
+        string fileKey = null;
+        try
+        {
+            foreach (string line in File.ReadLines(path).Take(12))
+            {
+                string trimmed = line.Trim();
+                if (trimmed.StartsWith(VersionMarker, StringComparison.Ordinal))
+                    fileVersion = trimmed[VersionMarker.Length..].Trim();
+                else if (trimmed.StartsWith(MapKeyMarker, StringComparison.Ordinal))
+                    fileKey = trimmed[MapKeyMarker.Length..].Trim();
+            }
+
+            if (!string.Equals(fileVersion, modVersion, StringComparison.Ordinal)
+                || !string.Equals(fileKey, mapKey, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var loaded = OsuPlayObjectReader.Read(path, config).ToList();
+            if (loaded.Count == 0)
+                return false;
+            objects = loaded;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static void SaveLatest(IReadOnlyList<OsuPlayObject> objects, float bpm, PlayerConfig config, string modVersion, string mapKey)
     {
         Directory.CreateDirectory(ExportDirectory);
         string path = Path.Combine(ExportDirectory, "latest.osu");
         var sb = new StringBuilder();
         sb.AppendLine("osu file format v14");
+        sb.AppendLine(VersionMarker + modVersion);
+        sb.AppendLine(MapKeyMarker + mapKey);
         sb.AppendLine();
         sb.AppendLine("[General]");
         sb.AppendLine("AudioFilename: audio.mp3");
