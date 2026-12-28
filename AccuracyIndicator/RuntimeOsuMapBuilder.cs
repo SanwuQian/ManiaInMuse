@@ -13,9 +13,8 @@ internal static class RuntimeOsuMapBuilder
     // 收集音符判定窗（探针实测）：[Time, Time + 0.16s]，窗口内只要有一小段姿态正确即算收集到。
     private const float MusicLeftWindowSec = 0f;
     private const float MusicRightWindowSec = 0.16f;
-    // 齿轮判定窗（探针实测）：[Time - 0.08s, Time + 0.16s]，整个窗口必须全程处于安全姿态。
-    private const float BlockLeftWindowSec = 0.08f;
-    private const float BlockRightWindowSec = 0.16f;
+    // 齿轮：只在齿轮到达时刻 Time 判定一次姿态（谱面都是按该时刻的状态设计的），
+    // 探针 CFG 里的 leftRange/rightRange 并不要求整个区间全程安全。
     private const float MultiEndPaddingSec = 0.08f;
 
     // 本次构建中未能建立左右对拍的 multi 数量，只在结束时汇总成一行日志。
@@ -267,18 +266,18 @@ internal static class RuntimeOsuMapBuilder
 
         if (req.IsGear)
         {
-            // 齿轮：整个判定窗口必须全程处于安全姿态
+            // 齿轮：只看齿轮到达时刻 Time 的姿态
+            float t = req.Time;
             foreach (var span in spans)
             {
-                if (span.End <= left)
+                if (span.End <= t)
                     continue;
-                if (span.Start >= right)
+                if (span.Start > t)
                     break;
-                if (span.Posture != req.Need)
-                    return false;
+                return span.Posture == req.Need;
             }
 
-            return true;
+            return false;
         }
 
         // 收集音符：判定窗口内只要有一小段姿态正确就算收集到
@@ -307,13 +306,8 @@ internal static class RuntimeOsuMapBuilder
 
             if (req.IsGear)
             {
-                // 齿轮需要整个窗口都在有效滞空内：起跳点 j 要满足 j <= left 且 j + 有效滞空 >= right
-                if (right - left > EffectiveAirSec)
-                    yield break;
-
-                jumpTimes.Add(left);
-                jumpTimes.Add((left + right) * 0.5f);
-                jumpTimes.Add(right - EffectiveAirSec);
+                // 齿轮只在 Time 时刻判姿态：在 Time 起跳即可（若此刻还滞空，会有“先落地再跳”的方案）
+                jumpTimes.Add(req.Time);
             }
             else
             {
@@ -346,7 +340,7 @@ internal static class RuntimeOsuMapBuilder
 
         // 需要地面：补一个落地键（提前落地）
         var landTimes = req.IsGear
-            ? new[] { left, left - GapSec }
+            ? new[] { req.Time, req.Time - GapSec }
             : new[] { left, req.Time, right - GapSec };
 
         foreach (float land in landTimes.Distinct())
@@ -385,8 +379,8 @@ internal static class RuntimeOsuMapBuilder
 
             requirements.Add(new PostureRequirement(
                 note.TimeSec,
-                isGear ? BlockLeftWindowSec : MusicLeftWindowSec,
-                isGear ? BlockRightWindowSec : MusicRightWindowSec,
+                isGear ? 0f : MusicLeftWindowSec,
+                isGear ? 0f : MusicRightWindowSec,
                 need,
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }

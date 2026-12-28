@@ -403,9 +403,8 @@ internal static class ManiaConverter
     // 收集音符判定窗（探针实测）：[TimeMs, TimeMs + 160ms]。
     private const int MusicLeftWindowMs = 0;
     private const int MusicRightWindowMs = 160;
-    // 齿轮判定窗（探针实测）：[TimeMs - 80ms, TimeMs + 160ms]。
-    private const int BlockLeftWindowMs = 80;
-    private const int BlockRightWindowMs = 160;
+    // 齿轮：只在齿轮到达时刻 TimeMs 判定一次姿态（谱面都是按该时刻的状态设计的），
+    // 探针 CFG 里的 leftRange/rightRange 并不要求整个区间全程安全。
     // 有效滞空：按空键后前 400ms 视为空中（可避齿轮、判收集音符），滞空共 500ms。
     private const int EffectiveAirMs = 400;
     private const int MultiEndPaddingMs = 80;
@@ -677,17 +676,18 @@ internal static class ManiaConverter
 
         if (req.IsGear)
         {
+            // 齿轮：只看齿轮到达时刻 TimeMs 的姿态
+            int t = req.TimeMs;
             foreach (var span in spans)
             {
-                if (span.End <= left)
+                if (span.End <= t)
                     continue;
-                if (span.Start >= right)
+                if (span.Start > t)
                     break;
-                if (span.Posture != req.Need)
-                    return false;
+                return span.Posture == req.Need;
             }
 
-            return true;
+            return false;
         }
 
         foreach (var span in spans)
@@ -716,13 +716,8 @@ internal static class ManiaConverter
 
             if (req.IsGear)
             {
-                // 齿轮需要整个窗口都在有效滞空内：起跳点 j 要满足 j <= left 且 j + 有效滞空 >= right
-                if (right - left > EffectiveAirMs)
-                    yield break;
-
-                jumpTimes.Add(left);
-                jumpTimes.Add((left + right) / 2);
-                jumpTimes.Add(right - EffectiveAirMs);
+                // 齿轮只在 TimeMs 时刻判姿态：在 TimeMs 起跳即可（若此刻还滞空，会有“先落地再跳”的方案）
+                jumpTimes.Add(req.TimeMs);
             }
             else
             {
@@ -752,7 +747,7 @@ internal static class ManiaConverter
         }
 
         var landTimes = req.IsGear
-            ? new[] { left, left - GapMs }
+            ? new[] { req.TimeMs, req.TimeMs - GapMs }
             : new[] { left, req.TimeMs, right - GapMs };
 
         foreach (int land in landTimes.Distinct())
@@ -790,8 +785,8 @@ internal static class ManiaConverter
 
             requirements.Add(new PostureRequirement(
                 note.TimeMs,
-                isGear ? BlockLeftWindowMs : MusicLeftWindowMs,
-                isGear ? BlockRightWindowMs : MusicRightWindowMs,
+                isGear ? 0 : MusicLeftWindowMs,
+                isGear ? 0 : MusicRightWindowMs,
                 need,
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }
