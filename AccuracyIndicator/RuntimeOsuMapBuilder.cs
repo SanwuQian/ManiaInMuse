@@ -690,6 +690,11 @@ internal static class RuntimeOsuMapBuilder
 
         objects.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         RemoveExactDuplicates(objects);
+        if (config.EnableLocalSwapOptimizer)
+        {
+            LocalSwapOptimizer.ReduceSingleLaneRepeats(objects, config);
+            LocalSwapOptimizer.CoordinateSingleLaneAndChords(objects, config);
+        }
         return objects;
     }
 
@@ -711,6 +716,8 @@ internal static class RuntimeOsuMapBuilder
         private const float HardMinGapSec = 0.1f;
         private const float SoftMinGapSec = 0.2f;
         private const float SameTimeEpsilon = 0.0005f;
+        private const float SingleLaneRepeatGapSec = 0.35f;
+        private const float SingleLaneBoundarySec = 0.5f;
         private const double AcceptScoreDelta = 0.15;
 
         internal static void Optimize(List<OsuPlayObject> objects, PlayerConfig config)
@@ -1121,6 +1128,675 @@ internal static class RuntimeOsuMapBuilder
         private static bool RangesOverlap(float aStart, float aEnd, float bStart, float bEnd)
         {
             return aStart < bEnd + SameTimeEpsilon && aEnd > bStart - SameTimeEpsilon;
+        }
+
+        // 放在相邻轨道/多押优化与短间隔修复之后：只调整单键，不动多押、长按和内部补键。
+        // 连续的同一姿态单键如果反复使用同一条轨道，会把整段读谱变成同一根手指连点。
+        // 这里对整段连续单键统一重排，在可用轨道中尽量减少相邻同轨，同时保住长按、和弦和最小间隔约束。
+        internal static void ReduceSingleLaneRepeats(List<OsuPlayObject> objects, PlayerConfig config)
+        {
+            if (objects.Count < 2)
+                return;
+
+            var singles = new List<IndexedObject>();
+            foreach (var group in objects
+                .Select((Obj, Index) => new IndexedObject(Index, Obj))
+                .GroupBy(x => (int)Math.Round(x.Obj.StartSec * 1000f)))
+            {
+                if (group.Count() != 1)
+                    continue;
+
+                var only = group.First();
+                if (only.Obj.IsLocalSwapCandidate)
+                    singles.Add(only);
+            }
+
+            singles.Sort((a, b) => a.Obj.StartSec.CompareTo(b.Obj.StartSec));
+            var presses = objects
+                .Select((Obj, Index) => new IndexedObject(Index, Obj))
+                .Where(x => x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
+                .OrderBy(x => x.Obj.StartSec)
+                .ThenBy(x => x.Obj.Lane)
+                .ToList();
+            int runStart = 0;
+            for (int i = 1; i <= singles.Count; i++)
+            {
+                bool continues = i < singles.Count
+                    && config.IsAirLane(singles[i].Obj.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane)
+                    && singles[i].Obj.StartSec - singles[i - 1].Obj.StartSec <= SingleLaneRepeatGapSec;
+                if (continues)
+                    continue;
+
+                if (i - runStart >= 2)
+                {
+                    float firstTime = singles[runStart].Obj.StartSec;
+                    float lastTime = singles[i - 1].Obj.StartSec;
+                    IndexedObject? previousPress = null;
+                    foreach (var press in presses)
+                    {
+                        if (press.Obj.StartSec < firstTime - SameTimeEpsilon)
+                            previousPress = press;
+                        else
+                            break;
+                    }
+
+                    IndexedObject? nextPress = null;
+                    foreach (var press in presses)
+                    {
+                        if (press.Obj.StartSec > lastTime + SameTimeEpsilon)
+                        {
+                            nextPress = press;
+                            break;
+                        }
+                    }
+
+                    int beforeLane = -1;
+                    int afterLane = -1;
+                    if (previousPress.HasValue
+                        && firstTime - previousPress.Value.Obj.StartSec <= SingleLaneBoundarySec
+                        && config.IsAirLane(previousPress.Value.Obj.Lane) == config.IsAirLane(singles[runStart].Obj.Lane))
+                    {
+                        beforeLane = previousPress.Value.Obj.Lane;
+                    }
+
+                    if (nextPress.HasValue
+                        && nextPress.Value.Obj.StartSec - lastTime <= SingleLaneBoundarySec
+                        && config.IsAirLane(nextPress.Value.Obj.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane))
+                    {
+                        afterLane = nextPress.Value.Obj.Lane;
+                    }
+
+                    TryAlternateSingleLaneRun(objects, singles, runStart, i - runStart, beforeLane, afterLane, config);
+                }
+                runStart = i;
+            }
+        }
+
+        private static void TryAlternateSingleLaneRun(
+            List<OsuPlayObject> objects,
+            List<IndexedObject> singles,
+            int start,
+            int count,
+            int beforeLane,
+            int afterLane,
+            PlayerConfig config,
+            bool strictFeasibility = false,
+            bool applyOnEqual = false,
+            bool checkGlobalConflicts = true)
+        {
+            bool air = config.IsAirLane(singles[start].Obj.Lane);
+            int[] options = config.LaneIndexesFor(air ? LanePosture.Air : LanePosture.Ground);
+            if (options.Length != 2)
+                return;
+
+            var movable = new HashSet<int>();
+            for (int i = 0; i < count; i++)
+                movable.Add(singles[start + i].Index);
+
+            var allowed = new List<int>[count];
+            for (int i = 0; i < count; i++)
+            {
+                int index = singles[start + i].Index;
+                var obj = objects[index];
+                allowed[i] = options
+                    .Where(lane => (!strictFeasibility && lane == obj.Lane)
+                        || IsSingleLaneFeasible(objects, obj, index, lane, movable, config))
+                    .ToList();
+                if (allowed[i].Count == 0)
+                    return;
+            }
+
+            int baselineRepeats = 0;
+            for (int i = 1; i < count; i++)
+            {
+                if (objects[singles[start + i].Index].Lane == objects[singles[start + i - 1].Index].Lane)
+                    baselineRepeats++;
+            }
+            if (beforeLane == objects[singles[start].Index].Lane)
+                baselineRepeats++;
+            if (afterLane == objects[singles[start + count - 1].Index].Lane)
+                baselineRepeats++;
+            int baselineHardGaps = CountRunHardGaps(objects, singles, start, count);
+
+            // 状态保存“当前所在的轨道”和“另一条轨道上次使用的位置”。
+            // 这样每次换回另一条轨道时，能直接检查与上一条同轨单键是否仍满足最短间隔。
+            var layer = new Dictionary<(int Lane, int OtherLastIndex), SingleLaneDpNode>();
+            int firstIndex = singles[start].Index;
+            foreach (int lane in allowed[0])
+            {
+                bool firstChanged = lane != objects[firstIndex].Lane;
+                layer[(lane, -1)] = new SingleLaneDpNode(
+                    lane,
+                    -1,
+                    beforeLane == lane ? 1 : 0,
+                    0,
+                    firstChanged,
+                    firstChanged ? 1 : 0,
+                    null);
+            }
+
+            for (int i = 1; i < count; i++)
+            {
+                var next = new Dictionary<(int Lane, int OtherLastIndex), SingleLaneDpNode>();
+                float time = singles[start + i].Obj.StartSec;
+                float previousTime = singles[start + i - 1].Obj.StartSec;
+                int originalLane = objects[singles[start + i].Index].Lane;
+                foreach (var node in layer.Values)
+                {
+                    foreach (int lane in allowed[i])
+                    {
+                        bool sameLane = lane == node.Lane;
+                        int otherLast;
+                        int hardGap = 0;
+                        if (sameLane)
+                        {
+                            if (time - previousTime < HardMinGapSec - SameTimeEpsilon)
+                                hardGap = 1;
+                            otherLast = node.OtherLastIndex;
+                        }
+                        else
+                        {
+                            if (node.OtherLastIndex >= 0
+                                && time - singles[start + node.OtherLastIndex].Obj.StartSec < HardMinGapSec - SameTimeEpsilon)
+                            {
+                                hardGap = 1;
+                            }
+
+                            otherLast = i - 1;
+                        }
+
+                        int repeats = node.Repeats + (sameLane ? 1 : 0);
+                        int hardGaps = node.HardGaps + hardGap;
+                        int changes = node.Changes + (lane == originalLane ? 0 : 1);
+                        bool firstChanged = node.FirstChanged;
+                        var key = (lane, otherLast);
+                        if (next.TryGetValue(key, out var existing)
+                            && (existing.Repeats < repeats
+                                || (existing.Repeats == repeats
+                                    && (existing.HardGaps < hardGaps
+                                        || (existing.HardGaps == hardGaps
+                                            && (existing.FirstChanged == firstChanged
+                                                ? existing.Changes <= changes
+                                                : !existing.FirstChanged))))))
+                        {
+                            continue;
+                        }
+
+                        next[key] = new SingleLaneDpNode(lane, otherLast, repeats, hardGaps, firstChanged, changes, node);
+                    }
+                }
+
+                if (next.Count == 0)
+                    return;
+                layer = next;
+            }
+
+            var best = layer.Values
+                .OrderBy(node => node.Repeats + (afterLane == node.Lane ? 1 : 0))
+                .ThenBy(node => node.HardGaps)
+                .ThenBy(node => node.FirstChanged)
+                .ThenBy(node => node.Changes)
+                .First();
+            int bestRepeats = best.Repeats + (afterLane == best.Lane ? 1 : 0);
+            if (bestRepeats > baselineRepeats
+                || (bestRepeats == baselineRepeats && !applyOnEqual))
+                return;
+            if (best.HardGaps > baselineHardGaps)
+                return;
+
+            var chosen = new int[count];
+            for (int i = count - 1; i >= 0; i--)
+            {
+                chosen[i] = best.Lane;
+                best = best.Parent;
+            }
+
+            int conflictsBefore = checkGlobalConflicts ? CountLaneConflicts(objects) : 0;
+            var originalLanes = new int[count];
+            for (int i = 0; i < count; i++)
+                originalLanes[i] = objects[singles[start + i].Index].Lane;
+            for (int i = 0; i < count; i++)
+            {
+                int index = singles[start + i].Index;
+                if (objects[index].Lane != chosen[i])
+                    objects[index] = objects[index].WithLane(chosen[i]);
+            }
+
+            if (checkGlobalConflicts && CountLaneConflicts(objects) > conflictsBefore)
+            {
+                for (int i = 0; i < count; i++)
+                    objects[singles[start + i].Index] = objects[singles[start + i].Index].WithLane(originalLanes[i]);
+            }
+        }
+
+        private static bool IsSingleLaneFeasible(
+            List<OsuPlayObject> objects,
+            OsuPlayObject obj,
+            int index,
+            int lane,
+            HashSet<int> movable,
+            PlayerConfig config)
+        {
+            if (config.IsAirLane(lane) != config.IsAirLane(obj.Lane))
+                return false;
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                if (i == index || movable.Contains(i))
+                    continue;
+
+                var other = objects[i];
+                if (other.Lane != lane)
+                    continue;
+
+                if (Math.Abs(other.StartSec - obj.StartSec) < SameTimeEpsilon)
+                    return false;
+                if (other.IsHold && RangesOverlap(other.StartSec, other.EndSec, obj.StartSec, obj.EndSec))
+                    return false;
+                if (other.EndSec <= obj.StartSec && obj.StartSec - other.EndSec < HardMinGapSec - SameTimeEpsilon)
+                    return false;
+                if (other.StartSec >= obj.StartSec && other.StartSec - obj.EndSec < HardMinGapSec - SameTimeEpsilon)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static int CountRunHardGaps(List<OsuPlayObject> objects, List<IndexedObject> singles, int start, int count)
+        {
+            var lastUse = new Dictionary<int, int>();
+            int hardGaps = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var obj = objects[singles[start + i].Index];
+                if (lastUse.TryGetValue(obj.Lane, out int previous)
+                    && obj.StartSec - objects[singles[start + previous].Index].EndSec < HardMinGapSec - SameTimeEpsilon)
+                {
+                    hardGaps++;
+                }
+
+                lastUse[obj.Lane] = i;
+            }
+
+            return hardGaps;
+        }
+
+        private sealed class SingleLaneDpNode
+        {
+            internal readonly int Lane;
+            internal readonly int OtherLastIndex;
+            internal readonly int Repeats;
+            internal readonly int HardGaps;
+            internal readonly bool FirstChanged;
+            internal readonly int Changes;
+            internal readonly SingleLaneDpNode Parent;
+
+            internal SingleLaneDpNode(int lane, int otherLastIndex, int repeats, int hardGaps, bool firstChanged, int changes, SingleLaneDpNode parent)
+            {
+                Lane = lane;
+                OtherLastIndex = otherLastIndex;
+                Repeats = repeats;
+                HardGaps = hardGaps;
+                FirstChanged = firstChanged;
+                Changes = changes;
+                Parent = parent;
+            }
+        }
+
+        // 单键串的首尾有时同时被两侧和弦夹住：只改单键，无论从哪条轨道开始交替，都会有一端与和弦同轨。
+        // 这里在单键收尾优化之后，再尝试调整相邻的两键和弦（只保留或改成同一只手的 12/34），
+        // 并把前后单键串和和弦作为一个整体比较。只有整体同轨相邻次数下降、相邻一手双押数量不下降、
+        // 也不增加同轨硬冲突时才采用，避免为单键拆掉已经完成的多押编排。
+        internal static void CoordinateSingleLaneAndChords(List<OsuPlayObject> objects, PlayerConfig config)
+        {
+            if (objects.Count < 3 || config.KeyCount < 2)
+                return;
+
+            int allowedConflicts = CountLaneConflicts(objects);
+            for (int pass = 0; pass < 3; pass++)
+            {
+                var singles = new List<IndexedObject>();
+                foreach (var group in objects
+                    .Select((Obj, Index) => new IndexedObject(Index, Obj))
+                    .GroupBy(x => (int)Math.Round(x.Obj.StartSec * 1000f)))
+                {
+                    if (group.Count() != 1)
+                        continue;
+                    var only = group.First();
+                    if (only.Obj.IsLocalSwapCandidate)
+                        singles.Add(only);
+                }
+
+                singles.Sort((a, b) => a.Obj.StartSec.CompareTo(b.Obj.StartSec));
+                int currentRepeats = CountFlattenedRepeats(objects);
+                int currentOneHandChords = CountOneHandChords(objects, config);
+                bool changed = false;
+                int runStart = 0;
+                for (int i = 1; i <= singles.Count; i++)
+                {
+                    bool continues = i < singles.Count
+                        && config.IsAirLane(singles[i].Obj.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane)
+                        && singles[i].Obj.StartSec - singles[i - 1].Obj.StartSec <= SingleLaneRepeatGapSec;
+                    if (continues)
+                        continue;
+
+                    if (i - runStart >= 1
+                        && TryCoordinateRun(
+                            objects,
+                            singles,
+                            runStart,
+                            i - runStart,
+                            allowedConflicts,
+                            ref currentRepeats,
+                            ref currentOneHandChords,
+                            config))
+                    {
+                        changed = true;
+                    }
+
+                    runStart = i;
+                }
+
+                if (!changed)
+                    break;
+            }
+        }
+
+        private static bool TryCoordinateRun(
+            List<OsuPlayObject> objects,
+            List<IndexedObject> singles,
+            int start,
+            int count,
+            int allowedConflicts,
+            ref int currentRepeats,
+            ref int currentOneHandChords,
+            PlayerConfig config)
+        {
+            float firstTime = singles[start].Obj.StartSec;
+            float lastTime = singles[start + count - 1].Obj.StartSec;
+            var presses = objects
+                .Select((Obj, Index) => new IndexedObject(Index, Obj))
+                .Where(x => x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
+                .OrderBy(x => x.Obj.StartSec)
+                .ThenBy(x => x.Obj.Lane)
+                .ToList();
+
+            IndexedObject? previousPress = null;
+            foreach (var press in presses)
+            {
+                if (press.Obj.StartSec < firstTime - SameTimeEpsilon)
+                    previousPress = press;
+                else
+                    break;
+            }
+
+            IndexedObject? nextPress = null;
+            foreach (var press in presses)
+            {
+                if (press.Obj.StartSec > lastTime + SameTimeEpsilon)
+                {
+                    nextPress = press;
+                    break;
+                }
+            }
+
+            var beforeOptions = BuildBoundaryOptions(
+                objects,
+                previousPress,
+                firstTime,
+                true,
+                config);
+            var afterOptions = BuildBoundaryOptions(
+                objects,
+                nextPress,
+                lastTime,
+                false,
+                config);
+
+            var bestChanges = new Dictionary<int, int>();
+            int bestRepeats = currentRepeats;
+            int bestOneHandChords = currentOneHandChords;
+            int bestChangesCount = int.MaxValue;
+
+            foreach (var before in beforeOptions)
+            {
+                foreach (var after in afterOptions)
+                {
+                    var affected = new Dictionary<int, int>();
+                    for (int i = 0; i < count; i++)
+                        affected[singles[start + i].Index] = objects[singles[start + i].Index].Lane;
+                    foreach (int index in before.Indices)
+                        affected[index] = objects[index].Lane;
+                    foreach (int index in after.Indices)
+                        affected[index] = objects[index].Lane;
+
+                    ApplyBoundaryOption(objects, before);
+                    ApplyBoundaryOption(objects, after);
+                    TryAlternateSingleLaneRun(
+                        objects,
+                        singles,
+                        start,
+                        count,
+                        before.BoundaryLane,
+                        after.BoundaryLane,
+                        config,
+                        strictFeasibility: true,
+                        applyOnEqual: true,
+                        checkGlobalConflicts: false);
+
+                    var candidateChanges = new Dictionary<int, int>();
+                    foreach (int index in affected.Keys)
+                    {
+                        if (objects[index].Lane != affected[index])
+                            candidateChanges[index] = objects[index].Lane;
+                    }
+
+                    if (candidateChanges.Count == 0)
+                    {
+                        foreach (var pair in affected)
+                            objects[pair.Key] = objects[pair.Key].WithLane(pair.Value);
+                        continue;
+                    }
+
+                    int repeats = CountFlattenedRepeats(objects);
+                    int oneHandChords = currentOneHandChords;
+                    bool improves = false;
+                    if (repeats < currentRepeats && CountLaneConflicts(objects) <= allowedConflicts)
+                    {
+                        oneHandChords = CountOneHandChords(objects, config);
+                        improves = oneHandChords >= currentOneHandChords;
+                    }
+                    bool better = improves
+                        && (repeats < bestRepeats
+                            || (repeats == bestRepeats
+                                && (oneHandChords > bestOneHandChords
+                                    || (oneHandChords == bestOneHandChords
+                                        && candidateChanges.Count < bestChangesCount))));
+                    if (better)
+                    {
+                        bestChanges = candidateChanges;
+                        bestRepeats = repeats;
+                        bestOneHandChords = oneHandChords;
+                        bestChangesCount = candidateChanges.Count;
+                    }
+
+                    foreach (var pair in affected)
+                        objects[pair.Key] = objects[pair.Key].WithLane(pair.Value);
+                }
+            }
+
+            if (bestChanges.Count == 0)
+                return false;
+
+            foreach (var pair in bestChanges)
+                objects[pair.Key] = objects[pair.Key].WithLane(pair.Value);
+            currentRepeats = bestRepeats;
+            currentOneHandChords = bestOneHandChords;
+            return true;
+        }
+
+        private static void ApplyBoundaryOption(List<OsuPlayObject> objects, BoundaryChordOption option)
+        {
+            for (int i = 0; i < option.Indices.Length; i++)
+            {
+                int index = option.Indices[i];
+                objects[index] = objects[index].WithLane(option.Lanes[i]);
+            }
+        }
+
+        private static List<BoundaryChordOption> BuildBoundaryOptions(
+            List<OsuPlayObject> objects,
+            IndexedObject? press,
+            float runTime,
+            bool before,
+            PlayerConfig config)
+        {
+            var result = new List<BoundaryChordOption>();
+            if (!press.HasValue || Math.Abs(runTime - press.Value.Obj.StartSec) > SingleLaneBoundarySec)
+            {
+                result.Add(BoundaryChordOption.Fixed(-1));
+                return result;
+            }
+
+            int groupMs = (int)Math.Round(press.Value.Obj.StartSec * 1000f);
+            var group = objects
+                .Select((Obj, Index) => new IndexedObject(Index, Obj))
+                .Where(x => (int)Math.Round(x.Obj.StartSec * 1000f) == groupMs
+                    && (x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold))
+                .ToList();
+            if (group.Count != 2 || group.Any(x => !x.Obj.IsLocalSwapCandidate))
+            {
+                int fixedLane = before ? group.Max(x => x.Obj.Lane) : group.Min(x => x.Obj.Lane);
+                result.Add(BoundaryChordOption.Fixed(fixedLane));
+                return result;
+            }
+
+            int[] indices = group.Select(x => x.Index).ToArray();
+            int[] currentLanes = group.Select(x => x.Obj.Lane).ToArray();
+            bool[] air = group.Select(x => config.IsAirLane(x.Obj.Lane)).ToArray();
+            if (air.Count(x => x) != 1)
+            {
+                result.Add(new BoundaryChordOption(
+                    indices,
+                    currentLanes,
+                    before ? currentLanes.Max() : currentLanes.Min()));
+                return result;
+            }
+
+            var candidates = new List<int[]> { currentLanes };
+            foreach (var pair in new[] { (AirLane: 1, GroundLane: 2), (AirLane: 4, GroundLane: 3) })
+            {
+                int[] lanes = new int[group.Count];
+                for (int i = 0; i < group.Count; i++)
+                    lanes[i] = air[i] ? pair.AirLane : pair.GroundLane;
+                if (!candidates.Any(c => c.SequenceEqual(lanes)))
+                    candidates.Add(lanes);
+            }
+
+            foreach (int[] lanes in candidates)
+                result.Add(new BoundaryChordOption(indices, lanes, before ? lanes.Max() : lanes.Min()));
+            return result;
+        }
+
+        private static int CountFlattenedRepeats(List<OsuPlayObject> objects)
+        {
+            var presses = objects
+                .Where(o => o.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
+                .OrderBy(o => o.StartSec)
+                .ThenBy(o => o.Lane)
+                .ToList();
+            int repeats = 0;
+            for (int i = 1; i < presses.Count; i++)
+            {
+                if (presses[i].StartSec - presses[i - 1].StartSec <= SingleLaneBoundarySec
+                    && presses[i].Lane == presses[i - 1].Lane)
+                {
+                    repeats++;
+                }
+            }
+
+            return repeats;
+        }
+
+        private static int CountOneHandChords(List<OsuPlayObject> objects, PlayerConfig config)
+        {
+            int count = 0;
+            foreach (var group in objects
+                .Where(o => o.IsLocalSwapCandidate)
+                .GroupBy(o => (int)Math.Round(o.StartSec * 1000f)))
+            {
+                if (group.Count() != 2)
+                    continue;
+                bool? side = null;
+                bool oneHand = true;
+                foreach (var obj in group)
+                {
+                    bool left = config.IsLeftSide(obj.Lane);
+                    if (side.HasValue && side.Value != left)
+                    {
+                        oneHand = false;
+                        break;
+                    }
+
+                    side = left;
+                }
+
+                if (oneHand)
+                    count++;
+            }
+
+            return count;
+        }
+
+        private static int CountLaneConflicts(List<OsuPlayObject> objects)
+        {
+            int conflicts = 0;
+            foreach (var group in objects
+                .OrderBy(o => o.Lane)
+                .ThenBy(o => o.StartSec)
+                .GroupBy(o => o.Lane))
+            {
+                var ordered = group.ToList();
+                for (int i = 1; i < ordered.Count; i++)
+                {
+                    var previous = ordered[i - 1];
+                    var current = ordered[i];
+                    if (Math.Abs(current.StartSec - previous.StartSec) < SameTimeEpsilon
+                        || previous.EndSec > current.StartSec + SameTimeEpsilon
+                        || current.StartSec - previous.EndSec < HardMinGapSec - SameTimeEpsilon)
+                    {
+                        conflicts++;
+                    }
+                }
+            }
+
+            return conflicts;
+        }
+
+        private sealed class BoundaryChordOption
+        {
+            internal readonly int[] Indices;
+            internal readonly int[] Lanes;
+            internal readonly int BoundaryLane;
+
+            internal BoundaryChordOption(int[] indices, int[] lanes, int boundaryLane)
+            {
+                Indices = indices;
+                Lanes = lanes;
+                BoundaryLane = boundaryLane;
+            }
+
+            private BoundaryChordOption(int boundaryLane)
+            {
+                Indices = Array.Empty<int>();
+                Lanes = Array.Empty<int>();
+                BoundaryLane = boundaryLane;
+            }
+
+            internal static BoundaryChordOption Fixed(int boundaryLane)
+            {
+                return new BoundaryChordOption(boundaryLane);
+            }
         }
 
         private static int RepairShortGaps(List<OsuPlayObject> objects, PlayerConfig config)
