@@ -17,9 +17,6 @@ internal static class RuntimeOsuMapBuilder
     // 齿轮：只在齿轮到达时刻 Time 判定一次姿态（谱面都是按该时刻的状态设计的），
     // 探针 CFG 里的 leftRange/rightRange 并不要求整个区间全程安全。
     private const float MultiEndPaddingSec = 0.08f;
-    // 同时出现的长按超过这个时长时，要尽量分到两只手：否则两条长按占满同一侧后，
-    // 期间持续出现的单键会被迫全部交给另一只手，整段失去换手。
-    private const float LongHoldSplitMinSec = 0.5f;
     // “先落地再起跳”兜底方案里，落地键相对起跳点的提前量（从早到晚尝试，给两次输入留出间隔）
     private static readonly float[] LandLeadsSec = { 0.100f, 0.050f, 0.020f, 0.005f, 0.001f };
 
@@ -656,9 +653,12 @@ internal static class RuntimeOsuMapBuilder
     {
         var objects = new List<OsuPlayObject>();
         var scheduler = new RuntimeLaneScheduler(objects, config);
-        // 同一起始时刻的长按组：第一条按正常评分决定手，后续长按优先放到另一只手。
-        // 只处理真正持续较久的长按；几毫秒的短长按仍由多押换轨优化器按“同一只手”编排。
-        var longHoldFirstSide = new Dictionary<int, bool>();
+        // 只有同一时刻仅有一个玩家按键时才算“单键”。同时发生的多押交给换轨优化器按同一只手编排，
+        // 不能把它们逐个当成单键去交替双手，否则会给优化器制造互相矛盾的候选。
+        var interactiveKeyCounts = keys
+            .Where(k => k.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
+            .GroupBy(k => (int)Math.Round(k.StartSec * 1000f))
+            .ToDictionary(g => g.Key, g => g.Count());
 
         // 非 multi 键：逐个分配轨道（multi 姿态标记在这里跳过）
         foreach (var key in keys)
@@ -666,15 +666,9 @@ internal static class RuntimeOsuMapBuilder
             if (key.Kind == OsuPlayObjectKind.Multi)
                 continue;
 
-            int keyMs = (int)Math.Round(key.StartSec * 1000f);
-            bool isLongHold = key.Kind == OsuPlayObjectKind.Hold && key.EndSec - key.StartSec >= LongHoldSplitMinSec;
-            bool? preferredSide = null;
-            if (isLongHold && longHoldFirstSide.TryGetValue(keyMs, out bool firstLeft))
-                preferredSide = !firstLeft;
-
-            int lane = scheduler.ChooseLane(key.StartSec, key.EndSec, key.Posture, preferredSide);
-            if (isLongHold && !longHoldFirstSide.ContainsKey(keyMs))
-                longHoldFirstSide[keyMs] = config.IsLeftSide(lane);
+            bool isSingleTap = (key.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap)
+                && interactiveKeyCounts[(int)Math.Round(key.StartSec * 1000f)] == 1;
+            int lane = scheduler.ChooseLane(key.StartSec, key.EndSec, key.Posture, isSingleTap);
             scheduler.Add(lane, key.StartSec, key.EndSec, key.Kind);
         }
 
@@ -1753,6 +1747,10 @@ internal static class RuntimeOsuMapBuilder
     {
         private readonly List<OsuPlayObject> _objects;
         private readonly PlayerConfig _config;
+        private const float SingleHandMemorySec = 0.5f;
+        private bool _hasLastSingle;
+        private bool _lastSingleLeft;
+        private float _lastSingleStartSec;
 
         internal RuntimeLaneScheduler(List<OsuPlayObject> objects, PlayerConfig config)
         {
@@ -1780,19 +1778,24 @@ internal static class RuntimeOsuMapBuilder
             _objects.Add(new OsuPlayObject(lane, startSec, Math.Max(startSec, endSec), endSec > startSec, kind));
         }
 
-        internal int ChooseLane(float startSec, float endSec, LanePosture posture, bool? preferredSide = null)
+        internal int ChooseLane(float startSec, float endSec, LanePosture posture, bool isSingleTap = false)
         {
             int[] lanes = _config.LaneIndexesFor(posture);
             if (lanes.Length == 0)
                 lanes = _config.AllLaneIndexes;
 
             int bestLane = 0;
-            if (preferredSide.HasValue)
+            if (isSingleTap
+                && _hasLastSingle
+                && startSec >= _lastSingleStartSec
+                && startSec - _lastSingleStartSec <= SingleHandMemorySec)
             {
-                int[] preferredLanes = lanes
-                    .Where(lane => _config.IsLeftSide(lane) == preferredSide.Value)
+                // 连续单键优先换到另一只手：只要对侧还有符合当前姿态的空闲轨道，就不连续压在同一侧。
+                // 对侧被长按或同时按键占住时，下面再回退到本侧；这正是“一只手按长按、另一只手按键”的允许情形。
+                int[] oppositeLanes = lanes
+                    .Where(lane => _config.IsLeftSide(lane) != _lastSingleLeft)
                     .ToArray();
-                bestLane = PickBestLane(preferredLanes, startSec, endSec);
+                bestLane = PickBestLane(oppositeLanes, startSec, endSec);
             }
 
             if (bestLane <= 0)
@@ -1801,6 +1804,13 @@ internal static class RuntimeOsuMapBuilder
             {
                 // 没有空闲轨道时沿用默认轨道（静默处理，不再刷日志）
                 bestLane = lanes[0];
+            }
+
+            if (isSingleTap)
+            {
+                _hasLastSingle = true;
+                _lastSingleLeft = _config.IsLeftSide(bestLane);
+                _lastSingleStartSec = startSec;
             }
 
             return bestLane;
