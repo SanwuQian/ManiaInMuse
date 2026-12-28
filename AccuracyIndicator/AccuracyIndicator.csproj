@@ -5,10 +5,10 @@
         <RootNamespace>AccuracyIndicator</RootNamespace>
         <AssemblyName>ManiaInMuse</AssemblyName>
         <TargetFramework>net6.0</TargetFramework>
-        <Version>2.1.16</Version>
-        <AssemblyVersion>2.1.16.0</AssemblyVersion>
-        <FileVersion>2.1.16.0</FileVersion>
-        <InformationalVersion>2.1.16</InformationalVersion>
+    <Version>2.1.17</Version>
+    <AssemblyVersion>2.1.17.0</AssemblyVersion>
+    <FileVersion>2.1.17.0</FileVersion>
+    <InformationalVersion>2.1.17</InformationalVersion>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
         <LangVersion>latest</LangVersion>
         <ImplicitUsings>enable</ImplicitUsings>
@@ -37,7 +37,7 @@
         <GetAssemblyIdentity AssemblyFiles="$(MuseDashPath)\MelonLoader\net6\MelonLoader.dll">
             <Output TaskParameter="Assemblies" ItemName="MelonLoaderAssemblyIdentity" />
         </GetAssemblyIdentity>
-        <Error Condition="'%(MelonLoaderAssemblyIdentity.Version)' != '$(RequiredMelonLoaderVersion)'"
-               Text="ManiaInMuse 2.1.16 must be built against MelonLoader $(RequiredMelonLoaderVersion), but found %(MelonLoaderAssemblyIdentity.Version)." />
+    <Error Condition="'%(MelonLoaderAssemblyIdentity.Version)' != '$(RequiredMelonLoaderVersion)'"
+      Text="ManiaInMuse 2.1.17 must be built against MelonLoader $(RequiredMelonLoaderVersion), but found %(MelonLoaderAssemblyIdentity.Version)." />
     </Target>
 </Project>

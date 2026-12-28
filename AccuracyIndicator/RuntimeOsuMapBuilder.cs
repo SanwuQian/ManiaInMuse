@@ -688,6 +688,9 @@ internal static class RuntimeOsuMapBuilder
 
             int optimizedRuns = 0;
             var chords = BuildChords(objects, config.OptimizerChordWindowSec);
+            // 长按只在能组成触发多押时参与换轨；单独一个长按不构成多押，继续作为固定障碍，
+            // 避免它插进连续触发和弦之间、把原本完整的交替段断开。
+            chords.RemoveAll(c => !c.IsTrigger(config) && c.Indices.Any(index => objects[index].IsHold));
 
             if (chords.Count >= config.OptimizerMinConsecutiveChords)
             {
@@ -728,7 +731,7 @@ internal static class RuntimeOsuMapBuilder
         {
             var candidates = objects
                 .Select((Obj, Index) => new IndexedObject(Index, Obj))
-                .Where(x => x.Obj.IsLocalSwapCandidate)
+                .Where(x => x.Obj.IsLocalSwapCandidate || x.Obj.IsHold)
                 .OrderBy(x => x.Obj.StartSec)
                 .ThenBy(x => x.Index)
                 .ToList();
@@ -824,10 +827,33 @@ internal static class RuntimeOsuMapBuilder
             Dictionary<int, int> map,
             PlayerConfig config)
         {
-            int[] laneOrder = BuildLanePreference(obj, preferLeft, config);
+            // 优先把本槽位放在预设的一只手：只要这一侧还有合法轨道，就不为了更大的间隔跳到另一只手。
+            // 这一侧确实放不下（例如三押、或同侧轨道都仍被占用）时，才无条件回退到所有合法轨道。
+            foreach (bool onlyPreferredSide in new[] { true, false })
+            {
+                int[] laneOrder = onlyPreferredSide
+                    ? OrderedLanes(config, preferLeft, obj.AllowsAnyPosture ? null : config.IsAirLane(obj.Lane)).ToArray()
+                    : BuildLanePreference(obj, preferLeft, config);
+                int bestLane = ChooseBestLaneOnSide(objects, obj, index, laneOrder, usedInChord, movable, map, config);
+                if (bestLane > 0)
+                    return bestLane;
+            }
+
+            return 0;
+        }
+
+        private static int ChooseBestLaneOnSide(
+            List<OsuPlayObject> objects,
+            OsuPlayObject obj,
+            int index,
+            int[] laneOrder,
+            HashSet<int> usedInChord,
+            HashSet<int> movable,
+            Dictionary<int, int> map,
+            PlayerConfig config)
+        {
             int bestLane = 0;
             double bestScore = double.NegativeInfinity;
-
             foreach (int lane in laneOrder)
             {
                 if (!IsLaneAvailable(objects, obj, index, lane, usedInChord, movable, map, config))
@@ -904,6 +930,13 @@ internal static class RuntimeOsuMapBuilder
                     return false;
 
                 if (other.IsHold && RangesOverlap(other.StartSec, other.EndSec, obj.StartSec, obj.EndSec))
+                    return false;
+
+                // 同一轨道两次输入之间必须留出最短间隔；把这项硬约束放进候选的可行性检查，
+                // 这样偏好侧冲突时才会真正转向另一只手，而不是生成一个评分阶段必然失效的候选。
+                if (other.EndSec <= obj.StartSec && obj.StartSec - other.EndSec < HardMinGapSec - SameTimeEpsilon)
+                    return false;
+                if (other.StartSec >= obj.StartSec && other.StartSec - obj.EndSec < HardMinGapSec - SameTimeEpsilon)
                     return false;
             }
 
