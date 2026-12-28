@@ -10,13 +10,13 @@ internal sealed class PlayerConfig
     private const int MaxKeyCount = 7;
     private const int DefaultKeyCount = 4;
 
-    internal float OffsetMs { get; private set; }
-    internal float FallTimeMs { get; private set; } = 480f;
-    internal float TrackWidth { get; private set; } = 480f;
-    internal float TrackHeight { get; private set; } = 1080f;
-    internal float NoteWidth { get; private set; } = 120f;
+    internal float OffsetMs { get; private set; } = -20f;
+    internal float FallTimeMs { get; private set; } = 430f;
+    internal float TrackWidth { get; private set; } = 600f;
+    internal float TrackHeight { get; private set; } = 1280f;
+    internal float NoteWidth { get; private set; } = 150f;
     internal float NoteHeight { get; private set; } = 80f;
-    internal float JudgementLinePosition { get; private set; } = 1f;
+    internal float JudgementLinePosition { get; private set; } = 0.95f;
     internal float PositionX { get; private set; }
     internal float PositionY { get; private set; }
     internal Color32 BackgroundColor { get; private set; } = new(0, 0, 0, 255);
@@ -456,7 +456,7 @@ internal sealed class PlayerConfig
         if (keyCount == 6)
             return [LanePosture.Air, LanePosture.Air, LanePosture.Ground, LanePosture.Ground, LanePosture.Air, LanePosture.Ground];
         if (keyCount == 4)
-            return [LanePosture.Air, LanePosture.Ground, LanePosture.Air, LanePosture.Ground];
+            return [LanePosture.Air, LanePosture.Ground, LanePosture.Ground, LanePosture.Air];
 
         var postures = new LanePosture[keyCount];
         for (int i = 0; i < keyCount; i++)
@@ -496,17 +496,17 @@ internal sealed class PlayerConfig
                     """
                     [Player]
                     # Visual timing offset in milliseconds, range -1000 to 1000. Positive values make notes fall later.
-                    OffsetMs = 0
+                    OffsetMs = -20
 
                     # Time from note spawn at top to judgement line, in milliseconds.
-                    FallTimeMs = 480
+                    FallTimeMs = 430
 
                     # Track rectangle size in 1920x1080 canvas coordinates.
-                    TrackWidth = 480
-                    TrackHeight = 1080
+                    TrackWidth = 600
+                    TrackHeight = 1280
 
                     # Click note size. Hold heads use the same size; hold bodies use NoteWidth.
-                    NoteWidth = 120
+                    NoteWidth = 150
                     NoteHeight = 80
 
                     # Track center offset from screen center.
@@ -519,7 +519,7 @@ internal sealed class PlayerConfig
                     HoldColor = 110,110,110,255
 
                     # Judgement line position within the track: 0 = top, 0.5 = center, 1 = bottom.
-                    JudgementLinePosition = 1
+                    JudgementLinePosition = 0.95
 
                     # Key count, valid range: 2-7.
                     KeyCount = 4
@@ -534,7 +534,7 @@ internal sealed class PlayerConfig
                     Split = 1
 
                     [keys:4]
-                    LaneTypes = A,G,A,G
+                    LaneTypes = A,G,G,A
                     Split = 2
 
                     [keys:5]

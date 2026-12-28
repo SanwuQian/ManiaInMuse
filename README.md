@@ -67,18 +67,18 @@ Muse Dash/UserData/ManiaInMuse/maps/
 
 ```ini
 [Player]
-OffsetMs = 0
-FallTimeMs = 480
-TrackWidth = 480
-TrackHeight = 1080
-NoteWidth = 120
+OffsetMs = -20
+FallTimeMs = 430
+TrackWidth = 600
+TrackHeight = 1280
+NoteWidth = 150
 NoteHeight = 80
 PositionX = 0
 PositionY = 0
 BackgroundColor = 0,0,0,255
 NoteColor = 0,220,70,255
 HoldColor = 110,110,110,255
-JudgementLinePosition = 1
+JudgementLinePosition = 0.95
 KeyCount = 4
 
 [keys:2]
@@ -90,7 +90,7 @@ LaneTypes = A,G,A
 Split = 1
 
 [keys:4]
-LaneTypes = A,G,A,G
+LaneTypes = A,G,G,A
 Split = 2
 
 [keys:5]
@@ -172,4 +172,4 @@ D:\_1 Resourse\_Tool\musedash\mods\ManiaInMuse\debug\ManiaInMuse.dll
 
 ## 当前版本
 
-`2.1.22`
+`2.1.23`
