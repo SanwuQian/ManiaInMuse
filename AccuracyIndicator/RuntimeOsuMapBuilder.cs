@@ -1163,7 +1163,8 @@ internal static class RuntimeOsuMapBuilder
             {
                 bool continues = i < singles.Count
                     && config.IsAirLane(singles[i].Obj.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane)
-                    && singles[i].Obj.StartSec - singles[i - 1].Obj.StartSec <= SingleLaneRepeatGapSec;
+                    && singles[i].Obj.StartSec - singles[i - 1].Obj.StartSec <= SingleLaneRepeatGapSec
+                    && !HasPlayerPressBetween(presses, singles[i - 1].Obj.StartSec, singles[i].Obj.StartSec);
                 if (continues)
                     continue;
 
@@ -1453,7 +1454,7 @@ internal static class RuntimeOsuMapBuilder
                 return;
 
             int allowedConflicts = CountLaneConflicts(objects);
-            for (int pass = 0; pass < 3; pass++)
+            for (int pass = 0; pass < 8; pass++)
             {
                 var singles = new List<IndexedObject>();
                 foreach (var group in objects
@@ -1468,6 +1469,12 @@ internal static class RuntimeOsuMapBuilder
                 }
 
                 singles.Sort((a, b) => a.Obj.StartSec.CompareTo(b.Obj.StartSec));
+                var presses = objects
+                    .Select((Obj, Index) => new IndexedObject(Index, Obj))
+                    .Where(x => x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold)
+                    .OrderBy(x => x.Obj.StartSec)
+                    .ThenBy(x => x.Obj.Lane)
+                    .ToList();
                 int currentRepeats = CountFlattenedRepeats(objects);
                 int currentOneHandChords = CountOneHandChords(objects, config);
                 bool changed = false;
@@ -1476,7 +1483,8 @@ internal static class RuntimeOsuMapBuilder
                 {
                     bool continues = i < singles.Count
                         && config.IsAirLane(singles[i].Obj.Lane) == config.IsAirLane(singles[i - 1].Obj.Lane)
-                        && singles[i].Obj.StartSec - singles[i - 1].Obj.StartSec <= SingleLaneRepeatGapSec;
+                        && singles[i].Obj.StartSec - singles[i - 1].Obj.StartSec <= SingleLaneRepeatGapSec
+                        && !HasPlayerPressBetween(presses, singles[i - 1].Obj.StartSec, singles[i].Obj.StartSec);
                     if (continues)
                         continue;
 
@@ -1604,7 +1612,7 @@ internal static class RuntimeOsuMapBuilder
                     if (repeats < currentRepeats && CountLaneConflicts(objects) <= allowedConflicts)
                     {
                         oneHandChords = CountOneHandChords(objects, config);
-                        improves = oneHandChords >= currentOneHandChords;
+                        improves = true;
                     }
                     bool better = improves
                         && (repeats < bestRepeats
@@ -1664,7 +1672,7 @@ internal static class RuntimeOsuMapBuilder
                 .Where(x => (int)Math.Round(x.Obj.StartSec * 1000f) == groupMs
                     && (x.Obj.Kind is OsuPlayObjectKind.RegularTap or OsuPlayObjectKind.BossTap or OsuPlayObjectKind.Hold))
                 .ToList();
-            if (group.Count != 2 || group.Any(x => !x.Obj.IsLocalSwapCandidate))
+            if (group.Count != 2)
             {
                 int fixedLane = before ? group.Max(x => x.Obj.Lane) : group.Min(x => x.Obj.Lane);
                 result.Add(BoundaryChordOption.Fixed(fixedLane));
@@ -1673,6 +1681,38 @@ internal static class RuntimeOsuMapBuilder
 
             int[] indices = group.Select(x => x.Index).ToArray();
             int[] currentLanes = group.Select(x => x.Obj.Lane).ToArray();
+            if (group.Any(x => !x.Obj.IsLocalSwapCandidate))
+            {
+                // 长按与一个普通点击同时开始时，长按所在轨道不能动，但可以调整另一只手/同侧的那一个点击。
+                var adjustable = group.Where(x => x.Obj.IsLocalSwapCandidate).ToList();
+                var holding = group.Where(x => x.Obj.Kind == OsuPlayObjectKind.Hold).ToList();
+                if (adjustable.Count != 1 || holding.Count != 1)
+                {
+                    result.Add(new BoundaryChordOption(
+                        indices,
+                        currentLanes,
+                        before ? currentLanes.Max() : currentLanes.Min()));
+                    return result;
+                }
+
+                int movableIndex = adjustable[0].Index;
+                int movablePosition = Array.IndexOf(indices, movableIndex);
+                int[] options = config.LaneIndexesFor(config.IsAirLane(adjustable[0].Obj.Lane) ? LanePosture.Air : LanePosture.Ground);
+                foreach (int lane in options)
+                {
+                    if (holding[0].Obj.Lane == lane)
+                        continue;
+                    int[] lanes = (int[])currentLanes.Clone();
+                    lanes[movablePosition] = lane;
+                    if (!result.Any(o => o.Indices.SequenceEqual(indices) && o.Lanes.SequenceEqual(lanes)))
+                        result.Add(new BoundaryChordOption(indices, lanes, before ? lanes.Max() : lanes.Min()));
+                }
+
+                if (result.Count == 0)
+                    result.Add(BoundaryChordOption.Fixed(before ? currentLanes.Max() : currentLanes.Min()));
+                return result;
+            }
+
             bool[] air = group.Select(x => config.IsAirLane(x.Obj.Lane)).ToArray();
             if (air.Count(x => x) != 1)
             {
@@ -1684,7 +1724,20 @@ internal static class RuntimeOsuMapBuilder
             }
 
             var candidates = new List<int[]> { currentLanes };
-            foreach (var pair in new[] { (AirLane: 1, GroundLane: 2), (AirLane: 4, GroundLane: 3) })
+            var pairs = new List<(int AirLane, int GroundLane)>
+            {
+                (1, 2),
+                (4, 3),
+            };
+            // 只有孤立的一手双押（所在连续和弦段里，同一只手没有第二次一手双押）才允许拆成跨手。
+            // 已经形成 2 次及以上连续一手双押的段落继续保护，优先维持相邻轨道编排。
+            if (!IsOneHandChordProtected(objects, groupMs, config))
+            {
+                pairs.Add((1, 3));
+                pairs.Add((4, 2));
+            }
+
+            foreach (var pair in pairs)
             {
                 int[] lanes = new int[group.Count];
                 for (int i = 0; i < group.Count; i++)
@@ -1696,6 +1749,40 @@ internal static class RuntimeOsuMapBuilder
             foreach (int[] lanes in candidates)
                 result.Add(new BoundaryChordOption(indices, lanes, before ? lanes.Max() : lanes.Min()));
             return result;
+        }
+
+        private static bool IsOneHandChordProtected(List<OsuPlayObject> objects, int groupMs, PlayerConfig config)
+        {
+            var chords = objects
+                .Where(o => o.IsLocalSwapCandidate)
+                .GroupBy(o => (int)Math.Round(o.StartSec * 1000f))
+                .Where(g => g.Count() == 2)
+                .OrderBy(g => g.Key)
+                .ToList();
+            int position = chords.FindIndex(g => g.Key == groupMs);
+            if (position < 0)
+                return false;
+
+            int side = config.IsLeftSide(chords[position].First().Lane) ? 1 : -1;
+            if (!chords[position].All(o => config.IsLeftSide(o.Lane) == (side > 0)))
+                return false;
+
+            int first = position;
+            while (first > 0 && chords[first].Key - chords[first - 1].Key <= SegmentGapSec * 1000f)
+                first--;
+            int last = position;
+            while (last + 1 < chords.Count && chords[last + 1].Key - chords[last].Key <= SegmentGapSec * 1000f)
+                last++;
+
+            int sameSideCount = 0;
+            for (int i = first; i <= last; i++)
+            {
+                var chord = chords[i];
+                if (chord.All(o => config.IsLeftSide(o.Lane) == (side > 0)))
+                    sameSideCount++;
+            }
+
+            return sameSideCount >= 2;
         }
 
         private static int CountFlattenedRepeats(List<OsuPlayObject> objects)
@@ -1716,6 +1803,20 @@ internal static class RuntimeOsuMapBuilder
             }
 
             return repeats;
+        }
+
+        private static bool HasPlayerPressBetween(List<IndexedObject> presses, float first, float second)
+        {
+            foreach (var press in presses)
+            {
+                if (press.Obj.StartSec <= first + SameTimeEpsilon)
+                    continue;
+                if (press.Obj.StartSec >= second - SameTimeEpsilon)
+                    return false;
+                return true;
+            }
+
+            return false;
         }
 
         private static int CountOneHandChords(List<OsuPlayObject> objects, PlayerConfig config)
