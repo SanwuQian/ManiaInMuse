@@ -29,6 +29,7 @@ internal class Main : MelonMod
     internal static int CntUnknown;
     internal static float CurrentBpm;
     internal static float CurrentRuntimeBpm;
+    internal static string CurrentSongName = string.Empty;
     internal static PlayerConfig ActiveConfig;
 
     public override void OnInitializeMelon()
@@ -98,6 +99,7 @@ internal class Main : MelonMod
 
             Notes.Sort((a, b) => a.TimeSec.CompareTo(b.TimeSec));
             ReadCurrentBpm();
+            ReadCurrentSongName();
             NextIdx = 0;
             SongTime = 0;
             RunStartRealtime = Time.realtimeSinceStartup;
@@ -115,7 +117,7 @@ internal class Main : MelonMod
 
             try
             {
-                MapLoader.SaveCurrentMap(Notes, CurrentBpm, CurrentRuntimeBpm, playerConfig);
+                MapLoader.SaveCurrentMap(Notes, CurrentBpm, CurrentRuntimeBpm, CurrentSongName, playerConfig);
             }
             catch (Exception ex)
             {
@@ -143,7 +145,7 @@ internal class Main : MelonMod
                 MelonLogger.Error($"[ManiaInMuse] Failed to load player map: {ex}");
             }
 
-            MelonLogger.Msg($"[ManiaInMuse] Loaded {Notes.Count} notes, first={Notes[0].TimeSec:F2}s last={Notes[^1].TimeSec:F2}s bpm={CurrentBpm:F3} runtimeBpm={CurrentRuntimeBpm:F3}");
+            MelonLogger.Msg($"[ManiaInMuse] Loaded {Notes.Count} notes, first={Notes[0].TimeSec:F2}s last={Notes[^1].TimeSec:F2}s bpm={CurrentBpm:F3} runtimeBpm={CurrentRuntimeBpm:F3} song={CurrentSongName}");
         }
     }
 
@@ -286,6 +288,7 @@ internal class Main : MelonMod
         PausedRealtime = 0;
         CurrentBpm = 0;
         CurrentRuntimeBpm = 0;
+        CurrentSongName = string.Empty;
         ZeroCounters();
 
         if (destroyHud)
@@ -466,6 +469,58 @@ internal class Main : MelonMod
         {
             MelonLogger.Warning($"[ManiaInMuse] Failed to read BPM: {ex.Message}");
         }
+    }
+
+    private static void ReadCurrentSongName()
+    {
+        CurrentSongName = string.Empty;
+
+        try
+        {
+            var musicInfo = AccessTools.Property(typeof(BattleHelper), "MusicInfo")?.GetValue(null);
+            CurrentSongName = ReadStringMember(musicInfo, "name");
+            if (CurrentSongName.Length == 0)
+                CurrentSongName = ReadStringMember(musicInfo, "musicName");
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[ManiaInMuse] Failed to read song name from BattleHelper: {ex.Message}");
+        }
+
+        if (CurrentSongName.Length > 0)
+            return;
+
+        try
+        {
+            var stageInfo = AccessTools.Property(typeof(GlobalDataBase), "dbStageInfo")?.GetValue(null)
+                ?? AccessTools.Property(typeof(GlobalDataBase), "s_StageInfo")?.GetValue(null);
+            CurrentSongName = ReadStringMember(stageInfo, "mapName");
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[ManiaInMuse] Failed to read song name from stageInfo: {ex.Message}");
+        }
+    }
+
+    private static string ReadStringMember(object obj, string name)
+    {
+        if (obj == null)
+            return string.Empty;
+
+        try
+        {
+            var type = obj.GetType();
+            var prop = type.GetProperty(name);
+            if (prop != null)
+                return prop.GetValue(obj) as string ?? string.Empty;
+
+            var field = type.GetField(name);
+            if (field != null)
+                return field.GetValue(obj) as string ?? string.Empty;
+        }
+        catch { }
+
+        return string.Empty;
     }
 
     private static float ReadFloatMember(object obj, string name)
