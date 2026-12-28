@@ -410,6 +410,8 @@ internal static class ManiaConverter
     private const int EffectiveAirMs = 400;
     private const int AirborneMs = 500;
     private const int MultiEndPaddingMs = 80;
+    // “先落地再起跳”兜底方案里，落地键相对起跳点的提前量（从早到晚尝试，给两次输入留出间隔）
+    private static readonly int[] LandLeadsMs = { 100, 50, 20, 5, 1 };
 
     private static readonly int[] AirLanes = [1, 2, 5];
     private static readonly int[] GroundLanes = [3, 4, 6];
@@ -747,16 +749,25 @@ internal static class ManiaConverter
                 };
             }
 
-            foreach (int jump in jumpTimes.Distinct())
+            // 滞空里起不来时的兜底：先提前落地、再起跳。
+            // 落地键从早到晚试（提前量从大到小），避免“落地”和“起跳”两次输入挤在同一帧里（那样会被当成同时按下、地面优先）。
+            foreach (int landLead in LandLeadsMs)
             {
-                if (jump < 0)
-                    continue;
-
-                yield return new List<KeyDesc>
+                foreach (int jump in jumpTimes.Distinct())
                 {
-                    new KeyDesc(jump - GapMs, jump - GapMs, Posture.Ground, reason),
-                    new KeyDesc(jump, jump, Posture.Air, reason)
-                };
+                    if (jump < 0)
+                        continue;
+
+                    int land = jump - landLead;
+                    if (land < 0)
+                        continue;
+
+                    yield return new List<KeyDesc>
+                    {
+                        new KeyDesc(land, land, Posture.Ground, reason),
+                        new KeyDesc(jump, jump, Posture.Air, reason)
+                    };
+                }
             }
 
             yield break;

@@ -17,6 +17,8 @@ internal static class RuntimeOsuMapBuilder
     // 齿轮：只在齿轮到达时刻 Time 判定一次姿态（谱面都是按该时刻的状态设计的），
     // 探针 CFG 里的 leftRange/rightRange 并不要求整个区间全程安全。
     private const float MultiEndPaddingSec = 0.08f;
+    // “先落地再起跳”兜底方案里，落地键相对起跳点的提前量（从早到晚尝试，给两次输入留出间隔）
+    private static readonly float[] LandLeadsSec = { 0.100f, 0.050f, 0.020f, 0.005f, 0.001f };
 
     // 本次构建中未能建立左右对拍的 multi 数量，只在结束时汇总成一行日志。
     private static int _multiPatternFallbacks;
@@ -335,17 +337,25 @@ internal static class RuntimeOsuMapBuilder
                 };
             }
 
-            foreach (float jump in jumpTimes.Distinct())
+            // 滞空里起不来时的兜底：先提前落地、再起跳。
+            // 落地键从早到晚试（提前量从大到小），避免“落地”和“起跳”两次输入挤在同一帧里（那样会被当成同时按下、地面优先）。
+            foreach (float landLead in LandLeadsSec)
             {
-                if (jump < 0f)
-                    continue;
-
-                // 若此刻还在滞空动画中起不来，先提前落地再起跳
-                yield return new List<KeyDesc>
+                foreach (float jump in jumpTimes.Distinct())
                 {
-                    new KeyDesc(jump - GapSec, jump - GapSec, LanePosture.Ground, OsuPlayObjectKind.UtilityTap),
-                    new KeyDesc(jump, jump, LanePosture.Air, OsuPlayObjectKind.UtilityTap)
-                };
+                    if (jump < 0f)
+                        continue;
+
+                    float land = jump - landLead;
+                    if (land < 0f)
+                        continue;
+
+                    yield return new List<KeyDesc>
+                    {
+                        new KeyDesc(land, land, LanePosture.Ground, OsuPlayObjectKind.UtilityTap),
+                        new KeyDesc(jump, jump, LanePosture.Air, OsuPlayObjectKind.UtilityTap)
+                    };
+                }
             }
 
             yield break;
