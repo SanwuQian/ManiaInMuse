@@ -7,6 +7,9 @@ internal static class RuntimeOsuMapBuilder
 {
     private const float PreferredMinGapSec = 0.2f;
     private const float BalanceWindowSec = 4f;
+    // 有效滞空时长：起跳（或空中再按空键刷新）后的前 400ms 可以避开齿轮、判定收集类音符；
+    // 滞空总共 500ms，最后 100ms 视为地面。
+    private const float EffectiveAirSec = 0.4f;
     // 收集音符的判定半窗：窗口内只要有一小段姿态正确即算收集到。
     private const float MusicWindowSec = 0.05f;
     // 齿轮的判定半窗：整个窗口必须全程处于安全姿态。
@@ -136,16 +139,18 @@ internal static class RuntimeOsuMapBuilder
         }
     }
 
-    private static LanePosture PostureOfState(bool grounded, float holdUntil, LanePosture holdPosture, float timeSec)
+    private static LanePosture PostureOfState(bool grounded, float airUntil, float holdUntil, LanePosture holdPosture, float timeSec)
     {
         if (timeSec < holdUntil)
             return holdPosture;
-        return grounded ? LanePosture.Ground : LanePosture.Air;
+        if (!grounded && timeSec < airUntil)
+            return LanePosture.Air;
+        return LanePosture.Ground;
     }
 
     // 根据当前键集合模拟一条姿态时间线：
-    // 起跳后一直保持滞空（不会自动落地），直到按到地面键、长按结束或 multi 结束才回地面；
-    // 滞空期间再按空键不会再次起跳（不能二段跳）；长按期间姿态锁定；
+    // 按空键（起跳，或滞空中再按空键刷新）后滞空 500ms，其中前 400ms 视为空中（可避齿轮、判收集音符），
+    // 最后 100ms 视为地面；按地面键立即落地；长按期间姿态锁定；
     // 同毫秒地面优先（天地双押 = 落地）。
     private static List<PostureSpan> BuildPostureSpans(IReadOnlyList<KeyDesc> keys)
     {
@@ -162,6 +167,7 @@ internal static class RuntimeOsuMapBuilder
         }
 
         bool grounded = true;
+        float airUntil = float.NegativeInfinity;
         float holdUntil = float.NegativeInfinity;
         LanePosture holdPosture = LanePosture.Ground;
 
@@ -171,15 +177,16 @@ internal static class RuntimeOsuMapBuilder
         while (true)
         {
             float nextKey = i < sorted.Count ? sorted[i].StartSec : float.PositiveInfinity;
+            float nextAirEnd = !grounded && airUntil > cursor ? airUntil : float.PositiveInfinity;
             float nextHoldEnd = holdUntil > cursor ? holdUntil : float.PositiveInfinity;
-            float next = Math.Min(nextKey, nextHoldEnd);
+            float next = Math.Min(nextKey, Math.Min(nextAirEnd, nextHoldEnd));
 
             if (float.IsPositiveInfinity(next))
                 break;
 
             if (next > cursor)
             {
-                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, holdUntil, holdPosture, cursor)));
+                spans.Add(new PostureSpan(cursor, next, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
                 cursor = next;
             }
 
@@ -236,15 +243,16 @@ internal static class RuntimeOsuMapBuilder
                 {
                     grounded = true;
                 }
-                else if (hasAir && grounded)
+                else if (hasAir)
                 {
-                    // 只有在地面时按空键才算起跳；滞空期间的空键是普通打击，不改变滞空状态
+                    // 按空键：起跳或刷新滞空（前 400ms 有效滞空）
+                    airUntil = cursor + EffectiveAirSec;
                     grounded = false;
                 }
             }
         }
 
-        spans.Add(new PostureSpan(cursor, float.PositiveInfinity, PostureOfState(grounded, holdUntil, holdPosture, cursor)));
+        spans.Add(new PostureSpan(cursor, float.PositiveInfinity, PostureOfState(grounded, airUntil, holdUntil, holdPosture, cursor)));
         return spans;
     }
 
