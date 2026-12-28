@@ -14,7 +14,7 @@ internal static class ScoreUploadBlocker
     {
         private static bool Prefix(object[] __args)
         {
-            MelonLogger.Msg($"[ManiaInMuse] Blocked score upload: StatisticsManager.UploadScore ({Summarize(__args)})");
+            ModLog.Msg($"[ManiaInMuse] Blocked score upload: StatisticsManager.UploadScore ({Summarize(__args)})");
             return false;
         }
     }
@@ -24,7 +24,7 @@ internal static class ScoreUploadBlocker
     {
         private static bool Prefix(object[] __args)
         {
-            MelonLogger.Msg($"[ManiaInMuse] Blocked score upload: GameAccountSystem.UploadScore ({Summarize(__args)})");
+            ModLog.Msg($"[ManiaInMuse] Blocked score upload: GameAccountSystem.UploadScore ({Summarize(__args)})");
             return false;
         }
     }

@@ -95,7 +95,7 @@ public class OsuPlayerHUD : MonoBehaviour
             if (!_loggedMissingFile)
             {
                 _loggedMissingFile = true;
-                MelonLogger.Warning($"[ManiaInMuse] osu player could not find {path}");
+                ModLog.Warning($"[ManiaInMuse] osu player could not find {path}");
             }
             return;
         }
@@ -106,11 +106,11 @@ public class OsuPlayerHUD : MonoBehaviour
                 _objects.Add(obj);
 
             _lastObjectEndSec = LatestObjectEndSec();
-            MelonLogger.Msg($"[ManiaInMuse] osu player loaded {_objects.Count} objects from {path}");
+            ModLog.Msg($"[ManiaInMuse] osu player loaded {_objects.Count} objects from {path}");
         }
         catch (Exception ex)
         {
-            MelonLogger.Error($"[ManiaInMuse] osu player failed to load {path}: {ex}");
+            ModLog.Error($"[ManiaInMuse] osu player failed to load {path}: {ex}");
         }
     }
 

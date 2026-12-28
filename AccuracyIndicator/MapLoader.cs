@@ -30,7 +30,7 @@ internal static class MapLoader
         File.WriteAllText(path, csv, Encoding.UTF8);
         File.WriteAllText(latestPath, csv, Encoding.UTF8);
 
-        MelonLogger.Msg($"[ManiaInMuse] Map exported: {path}");
+        ModLog.Msg($"[ManiaInMuse] Map exported: {path}");
 
         if (config != null && config.AutoCleanCache)
             CleanExportCache(config.CacheMaxMapFiles);
@@ -57,13 +57,13 @@ internal static class MapLoader
                 }
                 catch (Exception ex)
                 {
-                    MelonLogger.Warning($"[ManiaInMuse] Failed to delete cache file {file.FullName}: {ex.Message}");
+                    ModLog.Warning($"[ManiaInMuse] Failed to delete cache file {file.FullName}: {ex.Message}");
                 }
             }
         }
         catch (Exception ex)
         {
-            MelonLogger.Warning($"[ManiaInMuse] Cache cleanup failed: {ex.Message}");
+            ModLog.Warning($"[ManiaInMuse] Cache cleanup failed: {ex.Message}");
         }
     }
 

@@ -114,14 +114,14 @@ internal sealed class PlayerConfig
         {
             if (!IsSupportedKeyCount(profileKeyCount))
             {
-                MelonLogger.Warning($"[ManiaInMuse] Ignoring lane posture profile for unsupported key count {profileKeyCount}; valid range is {MinKeyCount}-{MaxKeyCount}");
+                ModLog.Warning($"[ManiaInMuse] Ignoring lane posture profile for unsupported key count {profileKeyCount}; valid range is {MinKeyCount}-{MaxKeyCount}");
                 return;
             }
 
             if (TryReadLanePostures(value, out var profilePostures) && profilePostures.Length == profileKeyCount)
                 _profilePostures[profileKeyCount] = profilePostures;
             else
-                MelonLogger.Warning($"[ManiaInMuse] Ignoring LaneTypes{profileKeyCount}; it must contain exactly {profileKeyCount} Air/Ground values");
+                ModLog.Warning($"[ManiaInMuse] Ignoring LaneTypes{profileKeyCount}; it must contain exactly {profileKeyCount} Air/Ground values");
             return;
         }
 
@@ -129,7 +129,7 @@ internal sealed class PlayerConfig
         {
             if (!IsSupportedKeyCount(profileKeyCount))
             {
-                MelonLogger.Warning($"[ManiaInMuse] Ignoring split profile for unsupported key count {profileKeyCount}; valid range is {MinKeyCount}-{MaxKeyCount}");
+                ModLog.Warning($"[ManiaInMuse] Ignoring split profile for unsupported key count {profileKeyCount}; valid range is {MinKeyCount}-{MaxKeyCount}");
                 return;
             }
 
@@ -306,7 +306,7 @@ internal sealed class PlayerConfig
     {
         if (!IsSupportedKeyCount(keyCount))
         {
-            MelonLogger.Warning($"[ManiaInMuse] Ignoring [keys:{keyCount}]; valid range is {MinKeyCount}-{MaxKeyCount}");
+            ModLog.Warning($"[ManiaInMuse] Ignoring [keys:{keyCount}]; valid range is {MinKeyCount}-{MaxKeyCount}");
             return;
         }
 
@@ -316,7 +316,7 @@ internal sealed class PlayerConfig
             if (TryReadLanePostures(value, out var postures) && postures.Length == keyCount)
                 _profilePostures[keyCount] = postures;
             else
-                MelonLogger.Warning($"[ManiaInMuse] Ignoring [keys:{keyCount}] {key}; it must contain exactly {keyCount} A/G values");
+                ModLog.Warning($"[ManiaInMuse] Ignoring [keys:{keyCount}] {key}; it must contain exactly {keyCount} A/G values");
             return;
         }
 
@@ -396,7 +396,7 @@ internal sealed class PlayerConfig
     {
         if (!IsSupportedKeyCount(_keyCount))
         {
-            MelonLogger.Warning($"[ManiaInMuse] KeyCount {_keyCount} is outside valid range {MinKeyCount}-{MaxKeyCount}; using {DefaultKeyCount}");
+            ModLog.Warning($"[ManiaInMuse] KeyCount {_keyCount} is outside valid range {MinKeyCount}-{MaxKeyCount}; using {DefaultKeyCount}");
             _keyCount = DefaultKeyCount;
         }
 
@@ -430,7 +430,7 @@ internal sealed class PlayerConfig
         postures ??= DefaultPosturesFor(keyCount);
         if (!postures.Any(p => p == LanePosture.Air) || !postures.Any(p => p == LanePosture.Ground))
         {
-            MelonLogger.Warning($"[ManiaInMuse] LaneTypes for {keyCount}K must include at least one Air and one Ground lane; using default");
+            ModLog.Warning($"[ManiaInMuse] LaneTypes for {keyCount}K must include at least one Air and one Ground lane; using default");
             postures = DefaultPosturesFor(keyCount);
         }
 
@@ -444,7 +444,7 @@ internal sealed class PlayerConfig
 
         if (leftCount < 1 || leftCount >= keyCount)
         {
-            MelonLogger.Warning($"[ManiaInMuse] LeftLaneCount for {keyCount}K must be between 1 and {keyCount - 1}; using default");
+            ModLog.Warning($"[ManiaInMuse] LeftLaneCount for {keyCount}K must be between 1 and {keyCount - 1}; using default");
             return DefaultLeftLaneCount(keyCount);
         }
 
@@ -555,7 +555,7 @@ internal sealed class PlayerConfig
         }
         catch (Exception ex)
         {
-            MelonLogger.Warning($"[ManiaInMuse] Failed to create player config: {ex.Message}");
+            ModLog.Warning($"[ManiaInMuse] Failed to create player config: {ex.Message}");
         }
     }
 

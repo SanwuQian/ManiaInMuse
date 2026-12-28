@@ -486,7 +486,7 @@ internal static class RuntimeOsuMapBuilder
         }
 
         if (skipped > 0)
-            MelonLogger.Warning($"[ManiaInMuse] Posture solver: {skipped}/{requirements.Count} 个姿态需求无法满足，已跳过（前面的尽量保留）");
+            ModLog.Warning($"[ManiaInMuse] Posture solver: {skipped}/{requirements.Count} 个姿态需求无法满足，已跳过（前面的尽量保留）");
     }
 
     // boss 可以空/地任选，阶段1用平衡启发式决定其姿态，阶段2再落到具体轨道。
@@ -582,7 +582,7 @@ internal static class RuntimeOsuMapBuilder
         }
 
         if (remaining > 0)
-            MelonLogger.Warning($"[ManiaInMuse] Multi at {note.TimeSec:F3}s could not place {remaining}/{hitCount} hits without lane overlap");
+            ModLog.Warning($"[ManiaInMuse] Multi at {note.TimeSec:F3}s could not place {remaining}/{hitCount} hits without lane overlap");
     }
 
     private static void AddFallbackMulti(NoteInfo note, RuntimeLaneScheduler scheduler, float bpm, int hitCount, float endSec, float available, float startSec = -1, int firstSlot = 0)
@@ -620,7 +620,7 @@ internal static class RuntimeOsuMapBuilder
         }
 
         if (remaining > 0)
-            MelonLogger.Warning($"[ManiaInMuse] Multi at {note.TimeSec:F3}s fallback could not place {remaining}/{hitCount} hits without lane overlap");
+            ModLog.Warning($"[ManiaInMuse] Multi at {note.TimeSec:F3}s fallback could not place {remaining}/{hitCount} hits without lane overlap");
     }
 
     private static int ChooseMultiChordSize(int hitCount, float availableSec, int laneCount)
@@ -682,7 +682,7 @@ internal static class RuntimeOsuMapBuilder
 
         if (_multiPatternFallbacks > 0)
         {
-            MelonLogger.Warning($"[ManiaInMuse] Multi: {_multiPatternFallbacks}/{multiNotes.Count} 未能建立左右对拍，已回落自由轨道");
+            ModLog.Warning($"[ManiaInMuse] Multi: {_multiPatternFallbacks}/{multiNotes.Count} 未能建立左右对拍，已回落自由轨道");
             _multiPatternFallbacks = 0;
         }
 

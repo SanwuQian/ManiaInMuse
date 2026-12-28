@@ -30,7 +30,7 @@ internal static class NetworkOffline
                 return;
 
             _loggedMode = true;
-            MelonLogger.Msg($"[ManiaInMuse] Offline mode: {(Enabled ? "ON (all network blocked)" : "OFF")}");
+            ModLog.Msg($"[ManiaInMuse] Offline mode: {(Enabled ? "ON (all network blocked)" : "OFF")}");
         }
 
         private static bool Prefix(WebUtils.PeroWebRequest __0)
@@ -168,6 +168,6 @@ internal static class NetworkOffline
     {
         _callbackErrors++;
         if (_callbackErrors <= 5)
-            MelonLogger.Warning($"[ManiaInMuse] Offline callback error ({stage}): {ex.GetType().Name}: {ex.Message}");
+            ModLog.Warning($"[ManiaInMuse] Offline callback error ({stage}): {ex.GetType().Name}: {ex.Message}");
     }
 }
