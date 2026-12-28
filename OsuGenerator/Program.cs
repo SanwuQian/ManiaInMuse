@@ -400,8 +400,12 @@ internal static class ManiaConverter
     private const int KeyCount = 6;
     private const int PreferredMinGapMs = 200;
     private const int BalanceWindowMs = 4000;
-    private const int MusicWindowMs = 50;
-    private const int BlockWindowMs = 120;
+    // 收集音符判定窗（探针实测）：[TimeMs, TimeMs + 160ms]。
+    private const int MusicLeftWindowMs = 0;
+    private const int MusicRightWindowMs = 160;
+    // 齿轮判定窗（探针实测）：[TimeMs - 80ms, TimeMs + 160ms]。
+    private const int BlockLeftWindowMs = 80;
+    private const int BlockRightWindowMs = 160;
     // 有效滞空：按空键后前 400ms 视为空中（可避齿轮、判收集音符），滞空共 500ms。
     private const int EffectiveAirMs = 400;
     private const int MultiEndPaddingMs = 80;
@@ -518,21 +522,23 @@ internal static class ManiaConverter
     private readonly struct PostureRequirement
     {
         internal readonly int TimeMs;
-        internal readonly int WindowMs;
+        internal readonly int LeftWindowMs;
+        internal readonly int RightWindowMs;
         internal readonly Posture Need;
         internal readonly PostureNeedKind Kind;
 
-        internal PostureRequirement(int timeMs, int windowMs, Posture need, PostureNeedKind kind)
+        internal PostureRequirement(int timeMs, int leftWindowMs, int rightWindowMs, Posture need, PostureNeedKind kind)
         {
             TimeMs = timeMs;
-            WindowMs = windowMs;
+            LeftWindowMs = leftWindowMs;
+            RightWindowMs = rightWindowMs;
             Need = need;
             Kind = kind;
         }
 
         internal bool IsGear => Kind == PostureNeedKind.Gear;
-        internal int Left => TimeMs - WindowMs;
-        internal int Right => TimeMs + WindowMs;
+        internal int Left => TimeMs - LeftWindowMs;
+        internal int Right => TimeMs + RightWindowMs;
     }
 
     private readonly struct PostureSpan
@@ -710,9 +716,13 @@ internal static class ManiaConverter
 
             if (req.IsGear)
             {
-                // 起跳后可以一直滞空，跳到窗口起点即可覆盖整个窗口
+                // 齿轮需要整个窗口都在有效滞空内：起跳点 j 要满足 j <= left 且 j + 有效滞空 >= right
+                if (right - left > EffectiveAirMs)
+                    yield break;
+
                 jumpTimes.Add(left);
                 jumpTimes.Add((left + right) / 2);
+                jumpTimes.Add(right - EffectiveAirMs);
             }
             else
             {
@@ -743,7 +753,7 @@ internal static class ManiaConverter
 
         var landTimes = req.IsGear
             ? new[] { left, left - GapMs }
-            : new[] { left, req.TimeMs, right };
+            : new[] { left, req.TimeMs, right - GapMs };
 
         foreach (int land in landTimes.Distinct())
         {
@@ -780,7 +790,8 @@ internal static class ManiaConverter
 
             requirements.Add(new PostureRequirement(
                 note.TimeMs,
-                isGear ? BlockWindowMs : MusicWindowMs,
+                isGear ? BlockLeftWindowMs : MusicLeftWindowMs,
+                isGear ? BlockRightWindowMs : MusicRightWindowMs,
                 need,
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }

@@ -10,10 +10,12 @@ internal static class RuntimeOsuMapBuilder
     // 有效滞空时长：起跳（或空中再按空键刷新）后的前 400ms 可以避开齿轮、判定收集类音符；
     // 滞空总共 500ms，最后 100ms 视为地面。
     private const float EffectiveAirSec = 0.4f;
-    // 收集音符的判定半窗：窗口内只要有一小段姿态正确即算收集到。
-    private const float MusicWindowSec = 0.05f;
-    // 齿轮的判定半窗：整个窗口必须全程处于安全姿态。
-    private const float BlockWindowSec = 0.12f;
+    // 收集音符判定窗（探针实测）：[Time, Time + 0.16s]，窗口内只要有一小段姿态正确即算收集到。
+    private const float MusicLeftWindowSec = 0f;
+    private const float MusicRightWindowSec = 0.16f;
+    // 齿轮判定窗（探针实测）：[Time - 0.08s, Time + 0.16s]，整个窗口必须全程处于安全姿态。
+    private const float BlockLeftWindowSec = 0.08f;
+    private const float BlockRightWindowSec = 0.16f;
     private const float MultiEndPaddingSec = 0.08f;
 
     // 本次构建中未能建立左右对拍的 multi 数量，只在结束时汇总成一行日志。
@@ -108,21 +110,23 @@ internal static class RuntimeOsuMapBuilder
     private readonly struct PostureRequirement
     {
         internal readonly float Time;
-        internal readonly float Window;
+        internal readonly float LeftWindow;
+        internal readonly float RightWindow;
         internal readonly LanePosture Need;
         internal readonly PostureNeedKind Kind;
 
-        internal PostureRequirement(float time, float window, LanePosture need, PostureNeedKind kind)
+        internal PostureRequirement(float time, float leftWindow, float rightWindow, LanePosture need, PostureNeedKind kind)
         {
             Time = time;
-            Window = window;
+            LeftWindow = leftWindow;
+            RightWindow = rightWindow;
             Need = need;
             Kind = kind;
         }
 
         internal bool IsGear => Kind == PostureNeedKind.Gear;
-        internal float Left => Time - Window;
-        internal float Right => Time + Window;
+        internal float Left => Time - LeftWindow;
+        internal float Right => Time + RightWindow;
     }
 
     private readonly struct PostureSpan
@@ -303,9 +307,13 @@ internal static class RuntimeOsuMapBuilder
 
             if (req.IsGear)
             {
-                // 起跳后可以一直滞空，跳到窗口起点即可覆盖整个窗口
+                // 齿轮需要整个窗口都在有效滞空内：起跳点 j 要满足 j <= left 且 j + 有效滞空 >= right
+                if (right - left > EffectiveAirSec)
+                    yield break;
+
                 jumpTimes.Add(left);
                 jumpTimes.Add((left + right) * 0.5f);
+                jumpTimes.Add(right - EffectiveAirSec);
             }
             else
             {
@@ -339,7 +347,7 @@ internal static class RuntimeOsuMapBuilder
         // 需要地面：补一个落地键（提前落地）
         var landTimes = req.IsGear
             ? new[] { left, left - GapSec }
-            : new[] { left, req.Time, right };
+            : new[] { left, req.Time, right - GapSec };
 
         foreach (float land in landTimes.Distinct())
         {
@@ -377,7 +385,8 @@ internal static class RuntimeOsuMapBuilder
 
             requirements.Add(new PostureRequirement(
                 note.TimeSec,
-                isGear ? BlockWindowSec : MusicWindowSec,
+                isGear ? BlockLeftWindowSec : MusicLeftWindowSec,
+                isGear ? BlockRightWindowSec : MusicRightWindowSec,
                 need,
                 isGear ? PostureNeedKind.Gear : PostureNeedKind.Collect));
         }
